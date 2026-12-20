@@ -24,7 +24,50 @@ app/
   static/      # index.html UI
 data/          # Source documents (sample.txt included)
 storage/       # Persisted index (generated, git-ignored)
+evals/         # Offline retrieval eval harness + golden set
+tests/         # pytest suite
 run.sh         # Creates venv, installs deps, starts server
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+  U[Upload / data/] --> I[Ingest: SimpleDirectoryReader]
+  I --> C[Chunk into nodes]
+  C --> E[Embed: text-embedding-3-small]
+  E --> V[(VectorStoreIndex<br/>persisted to storage/)]
+  Q[POST /query] --> R[Retrieve top-k]
+  V --> R
+  R --> S[Synthesize: gpt-4o-mini]
+  S --> A[Answer + sources]
+  G[evals/golden.jsonl] -.-> H[evals harness:<br/>recall@k, MRR, abstention, latency]
+  R -.-> H
+```
+
+## Evaluation harness
+
+`evals/` is a self-contained retrieval eval (standard library only, no API key, deterministic):
+
+- `golden.jsonl`: 15 answerable questions, each labelled with verbatim **evidence spans** (so labels do not depend on chunking), including a **table slice** (answers live only in a markdown table) and 5 **unanswerable** questions for abstention.
+- `metrics.py`: recall@k (fraction of evidence spans in the top k), MRR, nearest-rank p50/p95, and correct/false abstention rates.
+- `retriever.py`: an offline chunker plus a BM25 baseline, and a `LlamaIndexRetriever` adapter so the same harness can score the real vector index.
+- `run_bench.py`: compares chunking configs. Run it with `make bench`.
+
+Baseline results (BM25, k=3, abstain if top-1 BM25 score < 3.0), from `make bench`:
+
+| chunk/overlap (chars) | chunks | recall@3 | MRR | table recall | correct abstain | false abstain | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|---|
+| 200/0 | 15 | 0.867 | 0.767 | 1.000 | 0.80 | 0.07 | 0.009 | 0.012 |
+| 400/60 | 8 | 1.000 | 0.933 | 1.000 | 1.00 | 0.13 | 0.006 | 0.009 |
+| 800/120 | 5 | 1.000 | 1.000 | 1.000 | 1.00 | 0.13 | 0.005 | 0.007 |
+
+Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
+
+## Tests
+
+```bash
+make test      # python -m pytest -q -x
 ```
 
 ## Setup
