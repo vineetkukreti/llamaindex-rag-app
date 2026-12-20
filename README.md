@@ -50,6 +50,17 @@ Open http://localhost:8000 (API docs at `/docs`).
 |----------|---------|
 | `OPENAI_API_KEY` | Required. Used for the LLM and embeddings. |
 
+## Tests
+
+The suite runs fully offline: LlamaIndex's `MockLLM` and `MockEmbedding` stand in for OpenAI, and each test uses temp `data/`/`storage/` dirs.
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Covered: index build/persist/reload, incremental upload, query with sources, upload hardening (path traversal stripped, unsupported types rejected, batches all-or-nothing), and request validation (`question` non-blank, `1 <= top_k <= 20`).
+
 ## Status
 
 Learning/demo project.
