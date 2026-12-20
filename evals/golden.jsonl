@@ -1,0 +1,20 @@
+{"id": "q01", "question": "What is the core idea behind LlamaIndex?", "evidence": ["core idea behind LlamaIndex is Retrieval-Augmented Generation"], "slice": "text"}
+{"id": "q02", "question": "Which vector stores does LlamaIndex support?", "evidence": ["Chroma, Pinecone, Weaviate, and Qdrant"], "slice": "text"}
+{"id": "q03", "question": "How can local models be used with LlamaIndex?", "evidence": ["local models via Ollama"], "slice": "text"}
+{"id": "q04", "question": "What do document loaders do?", "evidence": ["Read data from various sources like PDFs, databases, and APIs"], "slice": "text"}
+{"id": "q05", "question": "What is the trade-off of smaller chunk size?", "evidence": ["smaller chunks give more precise retrieval but can cut an answer in half"], "slice": "text"}
+{"id": "q06", "question": "What chunk overlap is a common starting point?", "evidence": ["overlap of 10 to 20 percent"], "slice": "text"}
+{"id": "q07", "question": "Where does the default in-memory store persist its data?", "evidence": ["persists to a local directory as JSON files"], "slice": "text"}
+{"id": "q08", "question": "Why combine BM25 keyword search with dense vectors in hybrid retrieval?", "evidence": ["helps for rare terms, product codes and exact names"], "slice": "text"}
+{"id": "q09", "question": "What does a cross-encoder reranker cost?", "evidence": ["extra latency per query"], "slice": "text"}
+{"id": "q10", "question": "What does the compact response mode do?", "evidence": ["packs as many chunks as fit into each prompt"], "slice": "text"}
+{"id": "q11", "question": "What score does MRR give a relevant hit at rank 2?", "evidence": ["relevant hit at rank 2 scores 0.5"], "slice": "text"}
+{"id": "q12", "question": "How should LLM judge agreement with human labels be reported?", "evidence": ["Cohen's kappa"], "slice": "text"}
+{"id": "q13", "question": "How many dimensions does text-embedding-3-large have?", "evidence": ["| text-embedding-3-large | 3072 |"], "slice": "table"}
+{"id": "q14", "question": "What is the price per 1M tokens for text-embedding-3-small?", "evidence": ["| text-embedding-3-small | 1536 | $0.02 |"], "slice": "table"}
+{"id": "q15", "question": "Which reasoning tools in LlamaIndex can use multiple data sources?", "evidence": ["Agents: Autonomous reasoning tools"], "slice": "text"}
+{"id": "u01", "question": "What GPU is required to fine-tune Llama 3 70B?", "evidence": [], "slice": "unanswerable"}
+{"id": "u02", "question": "Who founded the Kubernetes project?", "evidence": [], "slice": "unanswerable"}
+{"id": "u03", "question": "What is the capital city of Australia?", "evidence": [], "slice": "unanswerable"}
+{"id": "u04", "question": "How much RAM does Postgres recommend for shared buffers?", "evidence": [], "slice": "unanswerable"}
+{"id": "u05", "question": "Which year was the transformer paper published?", "evidence": [], "slice": "unanswerable"}
