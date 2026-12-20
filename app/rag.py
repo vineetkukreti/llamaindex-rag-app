@@ -12,12 +12,24 @@ from llama_index.llms.openai import OpenAI
 
 from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
 
-Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
-Settings.embed_model = OpenAIEmbedding(
-    model="text-embedding-3-small", api_key=OPENAI_API_KEY
-)
-
 _index: VectorStoreIndex | None = None
+_configured = False
+
+
+def configure_models() -> None:
+    """Install the OpenAI LLM/embeddings once, lazily.
+
+    Deferred so importing the app (e.g. in tests) needs no API key and makes
+    no network calls; tests inject mock models via ``Settings`` instead.
+    """
+    global _configured
+    if _configured:
+        return
+    Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
+    Settings.embed_model = OpenAIEmbedding(
+        model="text-embedding-3-small", api_key=OPENAI_API_KEY
+    )
+    _configured = True
 
 
 def _build_index_from_dir(directory: Path) -> VectorStoreIndex:
@@ -37,13 +49,14 @@ def get_index() -> VectorStoreIndex:
     global _index
     if _index is not None:
         return _index
+    configure_models()
 
     if (STORAGE_DIR / "docstore.json").exists():
         storage_context = StorageContext.from_defaults(
             persist_dir=str(STORAGE_DIR)
         )
         _index = load_index_from_storage(storage_context)
-    elif any(DATA_DIR.iterdir()):
+    elif DATA_DIR.exists() and any(DATA_DIR.iterdir()):
         _index = _build_index_from_dir(DATA_DIR)
     else:
         _index = VectorStoreIndex([])
@@ -75,7 +88,7 @@ def query(question: str, top_k: int = 3) -> dict:
         sources.append(
             {
                 "text": node.text[:500],
-                "score": round(node.score, 4) if node.score else None,
+                "score": round(node.score, 4) if node.score is not None else None,
                 "metadata": node.metadata,
             }
         )
