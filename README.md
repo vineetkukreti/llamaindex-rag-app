@@ -70,6 +70,9 @@ Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, re
 make test      # python -m pytest -q -x
 ```
 
+- `tests/test_evals.py`: regression floor for the retrieval eval harness.
+- `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
+
 ## Setup
 
 ```bash

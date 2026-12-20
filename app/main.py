@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import DATA_DIR
 from app.rag import add_documents, query
@@ -12,6 +12,21 @@ from app.rag import add_documents, query
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
 
 STATIC_DIR = Path(__file__).parent / "static"
+ALLOWED_EXTS = {".pdf", ".txt", ".md"}
+MAX_TOP_K = 20
+
+
+def safe_filename(filename: str | None) -> str:
+    """Return a bare filename that cannot escape DATA_DIR.
+
+    Strips any directory components (both POSIX and Windows separators) so a
+    client-supplied name like ``../../app/main.txt`` is reduced to ``main.txt``.
+    Raises HTTPException(400) for empty or dot-only names.
+    """
+    name = Path((filename or "").replace("\\", "/")).name
+    if not name or name in {".", ".."} or name.startswith("."):
+        raise HTTPException(status_code=400, detail=f"Invalid filename: {filename!r}")
+    return name
 
 
 @app.get("/")
@@ -20,8 +35,8 @@ async def root():
 
 
 class QueryRequest(BaseModel):
-    question: str
-    top_k: int = 3
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=3, ge=1, le=MAX_TOP_K)
 
 
 class QueryResponse(BaseModel):
@@ -32,18 +47,26 @@ class QueryResponse(BaseModel):
 @app.post("/upload")
 async def upload_files(files: list[UploadFile]):
     """Upload PDF, TXT, or MD files to the knowledge base."""
-    allowed_exts = {".pdf", ".txt", ".md"}
-    saved_paths: list[Path] = []
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided.")
 
+    # Validate every file before writing anything, so a bad file in the batch
+    # cannot leave earlier files on disk but un-indexed.
+    names: list[str] = []
     for file in files:
-        ext = Path(file.filename).suffix.lower()
-        if ext not in allowed_exts:
+        name = safe_filename(file.filename)
+        ext = Path(name).suffix.lower()
+        if ext not in ALLOWED_EXTS:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unsupported file type: {ext}. Allowed: {allowed_exts}",
+                detail=f"Unsupported file type: {ext or '(none)'}. "
+                f"Allowed: {sorted(ALLOWED_EXTS)}",
             )
+        names.append(name)
 
-        dest = DATA_DIR / file.filename
+    saved_paths: list[Path] = []
+    for file, name in zip(files, names):
+        dest = DATA_DIR / name
         with open(dest, "wb") as f:
             shutil.copyfileobj(file.file, f)
         saved_paths.append(dest)
