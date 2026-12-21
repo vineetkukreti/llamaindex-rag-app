@@ -64,6 +64,20 @@ Baseline results (BM25, k=3, abstain if top-1 BM25 score < 3.0), from `make benc
 
 Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
 
+### Judge reliability (faithfulness)
+
+An LLM judge usually scores faithfulness, so how much we can trust that score depends on how well the judge agrees with humans. `evals/judge.py` provides Cohen's kappa (Cohen, 1960: κ = (p_o − p_e)/(1 − p_e)), an offline `LexicalJudge` baseline, and an `LLMJudge` adapter that wraps any `complete(prompt) -> str` (tests use a stub, so no API calls are made). `evals/judge_labels.jsonl` holds 30 hand-labelled answers over the eval corpus: 18 faithful and 12 unfaithful, covering wrong numbers, swapped entities, negations and table lookups.
+
+Results from `make judge` ("caught"/"missed" are counts of the 12 unfaithful answers; "false flag" counts faithful answers judged unfaithful):
+
+| judge | n | accuracy | kappa | caught | missed | false flag |
+|---|---|---|---|---|---|---|
+| lexical@0.6 | 30 | 0.567 | 0.030 | 3 | 9 | 4 |
+| lexical@0.8 | 30 | 0.667 | 0.342 | 9 | 3 | 7 |
+| lexical@1.0 | 30 | 0.633 | 0.321 | 11 | 1 | 10 |
+
+The token-overlap judge reaches only fair agreement (κ≈0.34). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. To score the gpt-4o-mini judge on the same labels, run `python -m evals.run_judge --llm`; this is paid and needs `OPENAI_API_KEY`, and its numbers are not reported here yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
+
 ## Tests
 
 ```bash
@@ -71,6 +85,7 @@ make test      # python -m pytest -q -x
 ```
 
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
+- `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
 ## Setup
