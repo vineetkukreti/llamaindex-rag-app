@@ -70,13 +70,13 @@ An LLM judge usually scores faithfulness, so how much we can trust that score de
 
 Results from `make judge` ("caught"/"missed" are counts of the 12 unfaithful answers; "false flag" counts faithful answers judged unfaithful):
 
-| judge | n | accuracy | kappa | caught | missed | false flag |
-|---|---|---|---|---|---|---|
-| lexical@0.6 | 30 | 0.567 | 0.030 | 3 | 9 | 4 |
-| lexical@0.8 | 30 | 0.667 | 0.342 | 9 | 3 | 7 |
-| lexical@1.0 | 30 | 0.633 | 0.321 | 11 | 1 | 10 |
+| judge | n | accuracy | kappa | kappa 95% CI | caught | missed | false flag |
+|---|---|---|---|---|---|---|---|
+| lexical@0.6 | 30 | 0.567 | 0.030 | [-0.29, 0.37] | 3 | 9 | 4 |
+| lexical@0.8 | 30 | 0.667 | 0.342 | [0.00, 0.67] | 9 | 3 | 7 |
+| lexical@1.0 | 30 | 0.633 | 0.321 | [0.06, 0.61] | 11 | 1 | 10 |
 
-The token-overlap judge reaches only fair agreement (κ≈0.34). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. To score the gpt-4o-mini judge on the same labels, run `python -m evals.run_judge --llm`; this is paid and needs `OPENAI_API_KEY`, and its numbers are not reported here yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
+The token-overlap judge reaches only fair agreement (κ≈0.34). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. To score the gpt-4o-mini judge on the same labels, run `python -m evals.run_judge --llm`; this is paid and needs `OPENAI_API_KEY`, and its numbers are not reported here yet. One author wrote all 30 labels, and n is small. The CI column is a seeded percentile bootstrap (2,000 resamples of item pairs; Efron & Tibshirani, 1993). The intervals span roughly 0.6 kappa units, and for lexical@0.8 the lower bound reaches chance level (0.00). So even the best lexical threshold is not distinguishable from chance at this n, and any judge comparison on this set needs non-overlapping CIs, not just a higher point estimate.
 
 ## Tests
 
