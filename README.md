@@ -20,6 +20,7 @@ Python, FastAPI, LlamaIndex, OpenAI (`gpt-4o-mini` LLM, `text-embedding-3-small`
 app/
   main.py      # FastAPI routes
   rag.py       # Index build/load, add documents, query
+  indexing.py  # Idempotent re-upload (upsert by file path), source formatting
   config.py    # Env loading and paths
   static/      # index.html UI
 data/          # Source documents (sample.txt included)
@@ -86,6 +87,7 @@ make test      # python -m pytest -q -x
 
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
+- `tests/test_indexing.py`: re-uploading a file replaces its earlier chunks, including stale pages from a longer old version, and does not duplicate them. A retrieved score of `0.0` is reported as `0.0`, not `null`. Uses a fake index, so llama_index is not needed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
 ## Setup

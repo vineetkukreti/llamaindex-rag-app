@@ -11,6 +11,7 @@ from llama_index.embeddings.openai import OpenAIEmbedding
 from llama_index.llms.openai import OpenAI
 
 from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
+from app.indexing import format_sources, upsert_documents
 
 Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
 Settings.embed_model = OpenAIEmbedding(
@@ -52,13 +53,15 @@ def get_index() -> VectorStoreIndex:
 
 
 def add_documents(file_paths: list[Path]) -> int:
-    """Add new documents to the existing index. Returns count of docs added."""
+    """Add or replace documents in the index. Returns count of docs added.
+
+    Re-uploading a file replaces its earlier chunks instead of duplicating them.
+    """
     reader = SimpleDirectoryReader(input_files=[str(p) for p in file_paths])
     documents = reader.load_data()
 
     index = get_index()
-    for doc in documents:
-        index.insert(doc)
+    upsert_documents(index, documents)
 
     index.storage_context.persist(persist_dir=str(STORAGE_DIR))
     return len(documents)
@@ -70,14 +73,5 @@ def query(question: str, top_k: int = 3) -> dict:
     query_engine = index.as_query_engine(similarity_top_k=top_k)
     response = query_engine.query(question)
 
-    sources = []
-    for node in response.source_nodes:
-        sources.append(
-            {
-                "text": node.text[:500],
-                "score": round(node.score, 4) if node.score else None,
-                "metadata": node.metadata,
-            }
-        )
-
+    sources = format_sources(response.source_nodes)
     return {"answer": str(response), "sources": sources}
