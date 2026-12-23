@@ -64,6 +64,18 @@ Baseline results (BM25, k=3, abstain if top-1 BM25 score < 3.0), from `make benc
 
 Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
 
+### Near-duplicate stress test
+
+Real document stores hold stale versions and edited copies, but fixed benchmark corpora rarely do (see RARE, https://arxiv.org/html/2604.19047v1). `evals/near_dup.py` adds `n` synthetic distractor copies of every corpus document. In each copy, every gold evidence span loses one content word, so the copy is lexically almost identical to the original but no longer counts as relevant. The copies are built deterministically and need no API calls. Results from `make neardup` (BM25, chunks 400/60, k=3):
+
+| near-dup copies/doc | chunks | recall@3 | Δ recall | MRR | Δ MRR | table recall |
+|---|---|---|---|---|---|---|
+| 0 | 8 | 1.000 | +0.000 | 0.933 | +0.000 | 1.000 |
+| 1 | 16 | 0.933 | -0.067 | 0.756 | -0.178 | 1.000 |
+| 3 | 32 | 0.667 | -0.333 | 0.456 | -0.478 | 1.000 |
+
+With three near-duplicates per document, recall@3 falls by a third, because the distractors crowd the correct chunk out of the top 3. Deduplication or diversity-aware reranking (e.g. MMR) is the usual mitigation; neither is implemented here yet. Caveats: this tests lexical near-duplicates only, not paraphrased or semantically conflicting versions, and the corpus is tiny.
+
 ### Judge reliability (faithfulness)
 
 An LLM judge usually scores faithfulness, so how much we can trust that score depends on how well the judge agrees with humans. `evals/judge.py` provides Cohen's kappa (Cohen, 1960: κ = (p_o − p_e)/(1 − p_e)), an offline `LexicalJudge` baseline, and an `LLMJudge` adapter that wraps any `complete(prompt) -> str` (tests use a stub, so no API calls are made). `evals/judge_labels.jsonl` holds 30 hand-labelled answers over the eval corpus: 18 faithful and 12 unfaithful, covering wrong numbers, swapped entities, negations and table lookups.
@@ -85,6 +97,7 @@ make test      # python -m pytest -q -x
 ```
 
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
+- `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
