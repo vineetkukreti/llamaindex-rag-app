@@ -25,7 +25,7 @@ app/
   static/      # index.html UI
 data/          # Source documents (sample.txt included)
 storage/       # Persisted index (generated, git-ignored)
-evals/         # Offline retrieval eval harness + golden set
+evals/         # Offline retrieval and judge evals + golden set
 tests/         # pytest suite
 run.sh         # Creates venv, installs deps, starts server
 ```
@@ -128,6 +128,44 @@ Results from `make judge` ("caught"/"missed" are counts of the 12 unfaithful ans
 
 The token-overlap judge reaches only fair agreement (κ≈0.34). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. To score the gpt-4o-mini judge on the same labels, run `python -m evals.run_judge --llm`; this is paid and needs `OPENAI_API_KEY`, and its numbers are not reported here yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
 
+### Correcting a pass rate for the judge's mistakes
+
+"The judge passed 54% of answers" does not mean 54% are faithful. `evals/calibrate.py` uses the hand labels to measure how often a judge passes faithful answers (TPR) and unfaithful ones (FPR), then corrects the raw rate: p = (raw − FPR) / (TPR − FPR) (Rogan & Gladen, 1978; applied to LLM judges by Rizzuto et al., https://arxiv.org/abs/2612.25066). The interval includes the uncertainty in TPR and FPR as well as the sampling noise.
+
+Results from `make calibrate` for a **hypothetical** run: 200 answers, 80% truly faithful, with each judge erring exactly as it does on the labels. The corrected value is therefore close to 0.80 by construction; the raw rate and the interval are the results.
+
+| judge | TPR | FPR | raw pass rate | corrected | 95% interval | labels for ±0.10 (faithful / unfaithful) |
+|---|---|---|---|---|---|---|
+| lexical@0.6 | 14/18 | 9/12 | 0.770 | 0.720 | [0.000, 1.000] | judge > 53338 answers first |
+| lexical@0.8 | 11/18 | 3/12 | 0.540 | 0.803 | [0.249, 1.000] | judge > 967 answers first |
+| lexical@1.0 | 8/18 | 1/12 | 0.370 | 0.794 | [0.209, 1.000] | judge > 950 answers first |
+
+- **The raw rate misleads.** lexical@0.6 looks closest to the truth (0.770), yet it passes faithful and unfaithful answers almost equally often, so its interval is [0, 1].
+- **These judges cannot support a ±0.10 claim.** With 200 answers judged, sampling noise alone is too large, however many labels are added.
+
+The last column comes from a planner that finds the fewest extra labels for a target width. It is our own derivation from the interval's variance, not a published rule, and it assumes TPR and FPR stay near their current values.
+
+**Which interval?** The paper uses a delta-method interval. We computed the exact coverage of its nominal 95% interval at this repo's 18/12 labels, with 200 answers judged, against the small-sample interval of Lang & Reiczigel (2014) as given in Lee et al. (https://arxiv.org/abs/2511.21140):
+
+| judge TPR / FPR | true rate | labels (faithful/unfaithful) | delta | adjusted |
+|---|---|---|---|---|
+| 0.61 / 0.25 | 0.60 | 18/12 | 0.996 | 0.988 |
+| 0.61 / 0.25 | 0.80 | 18/12 | 0.966 | 0.966 |
+| 0.61 / 0.25 | 0.95 | 18/12 | 0.933 | 0.952 |
+| 0.95 / 0.05 | 0.60 | 18/12 | 0.973 | 0.982 |
+| 0.95 / 0.05 | 0.80 | 18/12 | 0.936 | 0.984 |
+| 0.95 / 0.05 | 0.95 | 18/12 | 0.750 | 0.986 |
+
+With a strong judge and a high pass rate, the delta interval contains the truth only 75% of the time, because a judge that makes no mistakes on a few labels is treated as perfect. The adjusted interval is the default. Label sets where the judge looks uninformative (TPR ≤ FPR) give no interval and are excluded from these figures.
+
+To correct your own run, pass its counts:
+
+```bash
+python -m evals.calibrate --passed 170 --total 200 --tpr 17/18 --fpr 1/12
+```
+
+Caveats: the correction assumes the judge errs on your answers as often as on the labels, which come from one author and a tiny corpus. If the raw rate falls outside [FPR, TPR], the output flags it. Do not correct the labelled set itself, since that only returns the human pass rate.
+
 ## Tests
 
 ```bash
@@ -138,6 +176,7 @@ make test      # python -m pytest -q -x
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
+- `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
