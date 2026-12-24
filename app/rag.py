@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from llama_index.core import (
+    ChatPromptTemplate,
     Document,
     Settings,
     SimpleDirectoryReader,
@@ -14,6 +15,7 @@ from llama_index.llms.openai import OpenAI
 
 from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
 from app.ingest import assign_ids, list_source_files, sync_file
+from app.prompts import QA_MESSAGES, REFINE_MESSAGES, REFUSAL
 
 Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
 Settings.embed_model = OpenAIEmbedding(
@@ -21,6 +23,9 @@ Settings.embed_model = OpenAIEmbedding(
 )
 
 SOURCE_EXTS = {".pdf", ".txt", ".md"}
+
+QA_TEMPLATE = ChatPromptTemplate.from_messages(QA_MESSAGES)
+REFINE_TEMPLATE = ChatPromptTemplate.from_messages(REFINE_MESSAGES)
 
 _index: VectorStoreIndex | None = None
 
@@ -83,9 +88,16 @@ def add_documents(file_paths: list[Path]) -> dict[str, int]:
 
 
 def query(question: str, top_k: int = 3) -> dict:
-    """Query the index and return the response with source nodes."""
+    """Query the index and return the response with source nodes.
+
+    The answer is ``REFUSAL`` when nothing was retrieved (e.g. an empty index).
+    """
     index = get_index()
-    query_engine = index.as_query_engine(similarity_top_k=top_k)
+    query_engine = index.as_query_engine(
+        similarity_top_k=top_k,
+        text_qa_template=QA_TEMPLATE,
+        refine_template=REFINE_TEMPLATE,
+    )
     response = query_engine.query(question)
 
     sources = []
@@ -93,9 +105,11 @@ def query(question: str, top_k: int = 3) -> dict:
         sources.append(
             {
                 "text": node.text[:500],
-                "score": round(node.score, 4) if node.score else None,
+                "score": round(node.score, 4) if node.score is not None else None,
                 "metadata": node.metadata,
             }
         )
 
-    return {"answer": str(response), "sources": sources}
+    # LlamaIndex answers "Empty Response" when there are no nodes to read.
+    answer = str(response) if response.source_nodes else REFUSAL
+    return {"answer": answer, "sources": sources}
