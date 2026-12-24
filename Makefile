@@ -1,10 +1,12 @@
-.PHONY: test bench judge neardup mitigations
+.PHONY: test bench judge calibrate neardup mitigations
 test:
 	python -m pytest -q -x
 bench:
 	python -m evals.run_bench
 judge:
 	python -m evals.run_judge
+calibrate:
+	python -m evals.calibrate
 neardup:
 	python -m evals.near_dup
 mitigations:
