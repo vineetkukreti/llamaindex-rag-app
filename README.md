@@ -5,7 +5,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 ## Features
 
 - Builds a `VectorStoreIndex` from files in `data/` and persists it to `storage/`
-- `POST /upload` to add files to the index
+- `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
 - `GET /health` health check
 - Simple HTML UI served at `/`
@@ -20,6 +20,7 @@ Python, FastAPI, LlamaIndex, OpenAI (`gpt-4o-mini` LLM, `text-embedding-3-small`
 app/
   main.py      # FastAPI routes
   rag.py       # Index build/load, add documents, query
+  ingest.py    # Content-addressed IDs, idempotent file sync
   config.py    # Env loading and paths
   static/      # index.html UI
 data/          # Source documents (sample.txt included)
@@ -34,7 +35,9 @@ run.sh         # Creates venv, installs deps, starts server
 ```mermaid
 flowchart LR
   U[Upload / data/] --> I[Ingest: SimpleDirectoryReader]
-  I --> C[Chunk into nodes]
+  I --> D{Content hash<br/>already indexed?}
+  D -- yes --> X[Skip]
+  D -- "no: insert, then<br/>drop old version" --> C[Chunk into nodes]
   C --> E[Embed: text-embedding-3-small]
   E --> V[(VectorStoreIndex<br/>persisted to storage/)]
   Q[POST /query] --> R[Retrieve top-k]
@@ -44,6 +47,19 @@ flowchart LR
   G[evals/golden.jsonl] -.-> H[evals harness:<br/>recall@k, MRR, abstention, latency]
   R -.-> H
 ```
+
+### Idempotent ingestion
+
+Exact duplicates in the index take up top-k slots, and a stale copy of an edited file can still be retrieved and cited. `app/ingest.py` prevents both by giving each document the ID `<file>#<sha256 of file bytes>#<part>` and applying the difference between the IDs already indexed for that file and the IDs it should have:
+
+- **Unchanged file:** nothing to do, and no embedding calls.
+- **Edited file:** the new version is inserted, then the old one is deleted. If embedding fails, the old version stays searchable and a retry finishes the job.
+- **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and any version already indexed is kept.
+- **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time that file is uploaded; until then, existing duplicates remain. Deleting `storage/` rebuilds everything from `data/`.
+
+`POST /upload` returns per-file counts, e.g. `{"message": "Files: 1 added, 0 updated, 0 unchanged, 0 failed.", "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}}`.
+
+Files are identified by name, so the same content uploaded under two names is indexed twice, and near-duplicates are not detected (see the stress test below).
 
 ## Evaluation harness
 
@@ -99,6 +115,7 @@ make test      # python -m pytest -q -x
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
+- `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
 ## Setup
