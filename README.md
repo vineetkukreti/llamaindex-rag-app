@@ -90,7 +90,29 @@ Real document stores hold stale versions and edited copies, but fixed benchmark 
 | 1 | 16 | 0.933 | -0.067 | 0.756 | -0.178 | 1.000 |
 | 3 | 32 | 0.667 | -0.333 | 0.456 | -0.478 | 1.000 |
 
-With three near-duplicates per document, recall@3 falls by a third, because the distractors crowd the correct chunk out of the top 3. Deduplication or diversity-aware reranking (e.g. MMR) is the usual mitigation; neither is implemented here yet. Caveats: this tests lexical near-duplicates only, not paraphrased or semantically conflicting versions, and the corpus is tiny.
+With three near-duplicates per document, recall@3 falls by a third, because the distractors crowd the correct chunk out of the top 3. The usual mitigations are tested in the next section. Caveats: this tests lexical near-duplicates only, not paraphrased or semantically conflicting versions, and the corpus is tiny.
+
+### Do near-duplicate filtering or MMR fix it?
+
+Not when the copies disagree. `evals/rerank.py` implements a near-duplicate filter (drop a chunk whose token-set Jaccard similarity to an already kept chunk is at least t) and MMR (Carbonell & Goldstein, 1998). `evals/mitigations.py` scores both on the clean corpus and with three copies per document of two kinds: **corrupted** copies, which lost the evidence (as above), and **harmless** copies, which add a one-line banner and keep it. Results from `make mitigations` (BM25, chunks 400/60, k=3, 20 candidates fetched; cells are recall / MRR):
+
+| strategy (recall / MRR) | clean | corrupted, orig. first | corrupted, orig. last | harmless, orig. first | harmless, orig. last |
+|---|---|---|---|---|---|
+| none | 1.000 / 0.933 | 0.667 / 0.456 | 0.667 / 0.311 | 1.000 / 0.967 | 0.933 / 0.900 |
+| near-dup filter, t=0.9 | 1.000 / 0.933 | 0.600 / 0.411 | 0.400 / 0.200 | 1.000 / 0.967 | 1.000 / 0.933 |
+| near-dup filter, t=0.7 | 1.000 / 0.933 | 0.333 / 0.300 | 0.067 / 0.067 | 1.000 / 0.967 | 1.000 / 0.933 |
+| MMR, λ=0.9 | 1.000 / 0.933 | 0.733 / 0.489 | 0.667 / 0.356 | 1.000 / 0.967 | 1.000 / 0.933 |
+| MMR, λ=0.7 | 1.000 / 0.933 | 0.667 / 0.456 | 0.600 / 0.311 | 1.000 / 0.967 | 1.000 / 0.933 |
+| MMR, λ=0.5 | 1.000 / 0.933 | 0.467 / 0.356 | 0.333 / 0.189 | 1.000 / 0.967 | 1.000 / 0.933 |
+| none, k=12 | 1.000 / 0.933 | 1.000 / 0.528 | 1.000 / 0.380 | 1.000 / 0.967 | 1.000 / 0.917 |
+
+- **Harmless copies:** every setting recovers the one question that crowding loses when the originals are indexed last.
+- **Corrupted copies:** the filter lowers recall, from 0.667 to between 0.067 and 0.600. It keeps the best-scoring chunk of each near-duplicate group, and relevance to the question does not say which copy is correct. MMR at λ=0.9 gains at most one question; λ=0.7 gains nothing and λ=0.5 loses at least three questions.
+- **More context:** plain BM25 with k=12 finds all the evidence, but sends four times as many chunks to the LLM, including the contradicting copies.
+
+So the app does not filter near-duplicates at query time. Choosing the right copy needs information that similarity lacks, such as version or source. Ingestion already handles one case: re-uploading a file under the same name replaces its old version.
+
+Caveats: one question is worth 0.067 recall, so small differences mean little, and the settings are a fixed grid, not tuned. BM25 breaks score ties by index position, which is why both index orders are reported. These results are for BM25 on a tiny corpus; the app's dense retrieval has not been measured.
 
 ### Judge reliability (faithfulness)
 
@@ -114,6 +136,7 @@ make test      # python -m pytest -q -x
 
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
+- `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
