@@ -1,4 +1,4 @@
-.PHONY: test bench judge calibrate neardup mitigations
+.PHONY: test bench judge calibrate neardup mitigations grounding
 test:
 	python -m pytest -q -x
 bench:
@@ -11,3 +11,5 @@ neardup:
 	python -m evals.near_dup
 mitigations:
 	python -m evals.mitigations
+grounding:
+	python -m evals.grounding
