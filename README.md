@@ -7,6 +7,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - Builds a `VectorStoreIndex` from files in `data/` and persists it to `storage/`
 - `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
+- Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
 - `GET /health` health check
 - Simple HTML UI served at `/`
 
@@ -20,6 +21,7 @@ Python, FastAPI, LlamaIndex, OpenAI (`gpt-4o-mini` LLM, `text-embedding-3-small`
 app/
   main.py      # FastAPI routes
   rag.py       # Index build/load, add documents, query
+  prompts.py   # Versioned grounding prompt
   ingest.py    # Content-addressed IDs, idempotent file sync
   config.py    # Env loading and paths
   static/      # index.html UI
@@ -42,7 +44,7 @@ flowchart LR
   E --> V[(VectorStoreIndex<br/>persisted to storage/)]
   Q[POST /query] --> R[Retrieve top-k]
   V --> R
-  R --> S[Synthesize: gpt-4o-mini]
+  R --> S["Synthesize: gpt-4o-mini<br/>+ grounding prompt"]
   S --> A[Answer + sources]
   G[evals/golden.jsonl] -.-> H[evals harness:<br/>recall@k, MRR, abstention, latency]
   R -.-> H
@@ -166,6 +168,37 @@ python -m evals.calibrate --passed 170 --total 200 --tpr 17/18 --fpr 1/12
 
 Caveats: the correction assumes the judge errs on your answers as often as on the labels, which come from one author and a tiny corpus. If the raw rate falls outside [FPR, TPR], the output flags it. Do not correct the labelled set itself, since that only returns the human pass rate.
 
+### Does the grounding prompt stop unsupported answers?
+
+**Not shown yet.** LlamaIndex's default prompt says to use the context "and not prior knowledge", but not what to do when the context lacks the answer. The app now sends its own versioned prompt (`app/prompts.py`), which asks for a fixed "I don't know" sentence in that case, both in the first LLM call and in refine calls. Motivation: a study of one RAG system in which removing the grounding instruction caused substantial hallucination (https://arxiv.org/abs/2612.37218; we read only the abstract).
+
+`evals/grounding.py` compares it with LlamaIndex's default and with no rule at all, over the same retrieved chunks (BM25, chunks 400/60, k=3), on three kinds of question:
+
+- **Answerable** (15): the evidence is in the context, so refusing is a cost.
+- **Withheld** (15): the same questions with every chunk that holds the evidence removed. The context is on topic but lacks the answer.
+- **Off-topic** (5): the golden set's unanswerable questions.
+
+The only complete run so far uses `gemma3:270m`, a very small local model:
+
+| model | prompt | refused: withheld (want all) | refused: off-topic (want all) | refused: answerable (want 0) | empty answers |
+|---|---|---|---|---|---|
+| gemma3:270m | no-rule | 0/15 | 0/5 | 0/15 | 2/35 |
+| gemma3:270m | llamaindex-default | 0/15 | 0/5 | 0/15 | 19/35 |
+| gemma3:270m | grounded-v1 | 4/15 | 1/5 | 7/15 | 3/35 |
+
+- **The rule reaches the model, but this model cannot apply it.** Only the grounded prompt produced refusals, yet it refused answerable questions at least as often as unanswerable ones. That is no evidence of better grounding.
+- **This says little about `gpt-4o-mini`**, the app's model, which has not been measured. Many of the small model's other answers were empty or wrong even with the evidence in front of it.
+
+To measure a model that matters:
+
+```bash
+python -m evals.grounding                                     # shows the plan (105 calls), sends nothing
+python -m evals.grounding --ollama MODEL --out answers.jsonl  # free, local
+python -m evals.grounding --openai gpt-4o-mini --out answers.jsonl  # paid, needs OPENAI_API_KEY
+```
+
+Caveats: refusals are detected by a phrase heuristic on the first sentence, so read `answers.jsonl` before trusting a small difference. Answers are not scored for correctness. Local results vary slightly between runs even at temperature 0: across four runs, with differing token limits and concurrency, the grounded prompt refused 4–5 withheld and 6–8 answerable questions.
+
 ## Tests
 
 ```bash
@@ -177,6 +210,7 @@ make test      # python -m pytest -q -x
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
+- `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
 
