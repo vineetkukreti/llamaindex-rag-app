@@ -71,8 +71,9 @@ async def upload_files(files: list[UploadFile]):
             shutil.copyfileobj(file.file, f)
         saved_paths.append(dest)
 
-    count = add_documents(saved_paths)
-    return {"message": f"Indexed {count} document chunks from {len(files)} file(s)."}
+    counts = add_documents(saved_paths)
+    summary = ", ".join(f"{n} {status}" for status, n in counts.items())
+    return {"message": f"Files: {summary}.", "files": counts}
 
 
 @app.post("/query", response_model=QueryResponse)
