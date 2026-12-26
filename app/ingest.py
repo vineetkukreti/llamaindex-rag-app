@@ -10,8 +10,15 @@ This module does not import llama_index, so it can be tested without it.
 """
 
 import hashlib
+import re
 from collections.abc import Iterable
 from pathlib import Path
+
+_CONTENT_ID = re.compile(r"(.+)#[0-9a-f]{64}#\d+", re.DOTALL)
+
+
+class DataDirEmptyError(RuntimeError):
+    """The data directory has no documents, but the saved index does."""
 
 
 def file_key(path: Path, root: Path) -> str:
@@ -28,18 +35,52 @@ def assign_ids(documents: list, path: Path, root: Path) -> list:
     return documents
 
 
-def _indexed_ids(index, path: Path, root: Path) -> set[str]:
-    """IDs already indexed for ``path``.
+def ids_by_key(index, root: Path) -> dict[str | None, set[str]]:
+    """Indexed document IDs grouped by the file they came from.
 
-    Also matches on ``file_path`` metadata, so entries written with random IDs
-    before this module existed are found and replaced.
+    Entries written with random IDs before this module existed are matched by
+    their ``file_path`` metadata. ``None`` groups entries with no known file.
     """
-    key = file_key(path, root)
-    return {
-        doc_id
-        for doc_id, info in index.ref_doc_info.items()
-        if doc_id.rsplit("#", 2)[0] == key or (info.metadata or {}).get("file_path") == str(path)
-    }
+    groups: dict[str | None, set[str]] = {}
+    for doc_id, info in index.ref_doc_info.items():
+        if match := _CONTENT_ID.fullmatch(doc_id):
+            key = match[1]
+        else:
+            source = (info.metadata or {}).get("file_path")
+            key = file_key(Path(source), root) if source else None
+        groups.setdefault(key, set()).add(doc_id)
+    return groups
+
+
+def _delete_ids(index, doc_ids: Iterable[str]) -> None:
+    for doc_id in sorted(doc_ids):
+        index.delete_ref_doc(doc_id, delete_from_docstore=True)
+
+
+def remove_key(index, key: str, root: Path) -> bool:
+    """Remove everything indexed for one file. False if there was nothing."""
+    doc_ids = ids_by_key(index, root).get(key, set())
+    _delete_ids(index, doc_ids)
+    return bool(doc_ids)
+
+
+def remove_missing(index, paths: Iterable[Path], root: Path) -> bool:
+    """Remove every entry that does not belong to one of ``paths``.
+
+    ``paths`` are the files that exist now. If there are none, a missing or
+    unmounted folder is likelier than a deliberate clear-out, so this raises
+    ``DataDirEmptyError`` and removes nothing. Returns whether it removed any.
+    """
+    groups = ids_by_key(index, root)
+    keep = {file_key(p, root) for p in paths}
+    if groups and not keep:
+        raise DataDirEmptyError(
+            "The data directory has no documents, but the saved index does. "
+            "Restore the files, or delete the storage directory to start empty."
+        )
+    gone = groups.keys() - keep
+    _delete_ids(index, (doc_id for key in gone for doc_id in groups[key]))
+    return bool(gone)
 
 
 def sync_file(index, documents: list, path: Path, root: Path) -> str:
@@ -54,15 +95,14 @@ def sync_file(index, documents: list, path: Path, root: Path) -> str:
     if not documents:
         return "failed"
 
-    existing = _indexed_ids(index, path, root)
+    existing = ids_by_key(index, root).get(file_key(path, root), set())
     wanted = assign_ids(documents, path, root)
     missing = [d for d in wanted if d.id_ not in existing]
     stale = existing - {d.id_ for d in wanted}
 
     for doc in missing:
         index.insert(doc)
-    for doc_id in sorted(stale):
-        index.delete_ref_doc(doc_id, delete_from_docstore=True)
+    _delete_ids(index, stale)
 
     if not missing and not stale:
         return "unchanged"

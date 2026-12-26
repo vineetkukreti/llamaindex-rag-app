@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    calls = {"add": [], "query": []}
+    calls = {"add": [], "query": [], "get_index": 0, "delete": []}
     stub = types.ModuleType("app.rag")
 
     def add_documents(paths):
@@ -30,6 +30,20 @@ def client(tmp_path, monkeypatch):
         calls["query"].append((question, top_k))
         return {"answer": "stub answer", "sources": [{"text": "t", "score": 0.9, "metadata": {}}]}
 
+    def get_index():
+        calls["get_index"] += 1
+        if calls.get("data_dir_empty"):
+            from app.ingest import DataDirEmptyError
+
+            raise DataDirEmptyError("data directory is empty")
+
+    def delete_document(name):
+        calls["delete"].append(name)
+        return name == "sub/a.txt"
+
+    stub.get_index = get_index
+    stub.delete_document = delete_document
+    stub.list_documents = lambda: [{"name": "sub/a.txt", "on_disk": True, "indexed": True}]
     stub.add_documents = add_documents
     stub.query = query
     monkeypatch.setitem(sys.modules, "app.rag", stub)
@@ -116,3 +130,20 @@ def test_upload_rejects_bad_extension_without_partial_writes(client):
     assert r.status_code == 400
     assert list(client.data_dir.iterdir()) == []
     assert client.calls["add"] == []
+
+
+def test_upload_writes_nothing_when_data_dir_is_unexpectedly_empty(client):
+    client.calls["data_dir_empty"] = True
+    r = client.post("/upload", files=[("files", ("new.txt", b"x", "text/plain"))])
+    assert r.status_code == 503
+    assert r.json() == {"detail": "data directory is empty"}
+    assert list(client.data_dir.iterdir()) == []
+    assert client.calls["add"] == []
+
+
+def test_list_and_delete_documents(client):
+    name = "sub/a.txt"
+    assert [d["name"] for d in client.get("/documents").json()["documents"]] == [name]
+    assert client.delete(f"/documents/{name}").json()["name"] == name
+    assert client.delete("/documents/missing.txt").status_code == 404
+    assert client.calls["delete"] == [name, "missing.txt"]

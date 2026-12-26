@@ -6,6 +6,8 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 
 - Builds a `VectorStoreIndex` from files in `data/` and persists it to `storage/`
 - `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version
+- `GET /documents` to list documents and `DELETE /documents/{name}` to remove one from disk and from the index
+- Files deleted, added or edited while the app was down are picked up the next time the index is loaded
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
 - Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
 - `GET /health` health check
@@ -22,7 +24,7 @@ app/
   main.py      # FastAPI routes
   rag.py       # Index build/load, add documents, query
   prompts.py   # Versioned grounding prompt
-  ingest.py    # Content-addressed IDs, idempotent file sync
+  ingest.py    # Content-addressed IDs, idempotent file sync, removal
   config.py    # Env loading and paths
   security.py  # Content Security Policy for the UI
   static/      # index.html and app.js UI
@@ -58,11 +60,23 @@ Exact duplicates in the index take up top-k slots, and a stale copy of an edited
 - **Unchanged file:** nothing to do, and no embedding calls.
 - **Edited file:** the new version is inserted, then the old one is deleted. If embedding fails, the old version stays searchable and a retry finishes the job.
 - **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and any version already indexed is kept.
-- **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time that file is uploaded; until then, existing duplicates remain. Deleting `storage/` rebuilds everything from `data/`.
+- **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time the index is loaded.
 
 `POST /upload` returns per-file counts, e.g. `{"message": "Files: 1 added, 0 updated, 0 unchanged, 0 failed.", "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}}`.
 
 Files are identified by name, so the same content uploaded under two names is indexed twice, and near-duplicates are not detected (see the stress test below).
+
+### Deleted documents
+
+Once `storage/` existed, the app never looked at `data/` again, so a file deleted from `data/` could still be retrieved, quoted and cited. Now the saved index is brought in line with `data/` when it is loaded, which happens on the first request that needs it (not at process start):
+
+- **Deleted files** are removed from the index and from the files in `storage/`. This is saved before anything is embedded, so it does not depend on the embedding API being up.
+- **New and edited files** are indexed. Unchanged files are parsed again but not embedded again.
+- **An empty or missing `data/`** is more likely a folder that failed to mount than a deliberate clear-out. If the saved index still has documents, `/query` and `/upload` return 503 and nothing is changed. Restore the files, or delete `storage/` to start empty.
+
+`DELETE /documents/{name}` does the same for one file straight away, without embedding calls. `GET /documents` shows for each name whether it is `on_disk` and `indexed`.
+
+Limits: a file removed by hand while the app is running stays searchable until a restart or a `DELETE`. Each server process holds its own copy of the index, so run a single worker (as `run.sh` does); otherwise the others keep the deleted text. Backups, copies under another name, and text already sent to OpenAI are not affected, and nothing is securely erased from the disk.
 
 ### Untrusted document text in the UI
 
@@ -73,7 +87,7 @@ The UI lists the passages behind each answer, so whoever wrote an uploaded docum
 
 `tests/test_ui_xss.py` checks each layer separately in headless Chrome, including a control showing that the test payload does run when neither layer is in place.
 
-This covers scripts in the browser only. A document can still contain instructions aimed at the LLM (prompt injection), and the API has no authentication, so do not expose the app publicly as it is.
+This covers scripts in the browser only. A document can still contain instructions aimed at the LLM (prompt injection), and the API has no authentication (anyone who can reach it can also delete documents), so do not expose the app publicly as it is.
 
 ## Evaluation harness
 
@@ -223,8 +237,8 @@ make test      # python -m pytest -q -x
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
-- `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
-- `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
+- `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, and that an empty `data/` never wipes the index. The integration tests are skipped if `llama-index` is not installed.
+- `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
 - `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
 
 ## Setup
