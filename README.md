@@ -9,7 +9,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
 - Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
 - `GET /health` health check
-- Simple HTML UI served at `/`
+- Simple HTML UI served at `/`. Text from uploaded documents is shown as text, never as HTML
 
 ## Tech stack
 
@@ -24,7 +24,8 @@ app/
   prompts.py   # Versioned grounding prompt
   ingest.py    # Content-addressed IDs, idempotent file sync
   config.py    # Env loading and paths
-  static/      # index.html UI
+  security.py  # Content Security Policy for the UI
+  static/      # index.html and app.js UI
 data/          # Source documents (sample.txt included)
 storage/       # Persisted index (generated, git-ignored)
 evals/         # Offline retrieval and judge evals + golden set
@@ -62,6 +63,17 @@ Exact duplicates in the index take up top-k slots, and a stale copy of an edited
 `POST /upload` returns per-file counts, e.g. `{"message": "Files: 1 added, 0 updated, 0 unchanged, 0 failed.", "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}}`.
 
 Files are identified by name, so the same content uploaded under two names is indexed twice, and near-duplicates are not detected (see the stress test below).
+
+### Untrusted document text in the UI
+
+The UI lists the passages behind each answer, so whoever wrote an uploaded document controls text on the page. The source list was once built with `innerHTML`, so a document containing `<img src=x onerror=...>` ran its script for anyone whose question retrieved that passage. Two layers now prevent this:
+
+- **Rendering:** `app/static/app.js` creates elements and sets file names and passages as text.
+- **Content Security Policy:** `/` is served with the policy in `app/security.py`. It allows scripts only from the app itself and blocks inline scripts and event handlers, so markup that slips in through a future bug still does not run.
+
+`tests/test_ui_xss.py` checks each layer separately in headless Chrome, including a control showing that the test payload does run when neither layer is in place.
+
+This covers scripts in the browser only. A document can still contain instructions aimed at the LLM (prompt injection), and the API has no authentication, so do not expose the app publicly as it is.
 
 ## Evaluation harness
 
@@ -213,6 +225,7 @@ make test      # python -m pytest -q -x
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_ingest.py`: idempotent sync logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), and all-or-nothing batch validation (one bad file means nothing is written). If `fastapi`/`httpx` are missing, these tests are skipped.
+- `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
 
 ## Setup
 

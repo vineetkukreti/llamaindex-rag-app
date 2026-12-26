@@ -3,11 +3,11 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import DATA_DIR
 from app.rag import add_documents, query
+from app.security import UI_HEADERS
 
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
 
@@ -31,7 +31,12 @@ def safe_filename(filename: str | None) -> str:
 
 @app.get("/")
 async def root():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers=UI_HEADERS)
+
+
+@app.get("/app.js", include_in_schema=False)
+async def app_js():
+    return FileResponse(STATIC_DIR / "app.js", media_type="text/javascript", headers=UI_HEADERS)
 
 
 class QueryRequest(BaseModel):
