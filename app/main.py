@@ -1,12 +1,13 @@
 import shutil
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import DATA_DIR
-from app.rag import add_documents, query
+from app.ingest import DataDirEmptyError
+from app.rag import add_documents, delete_document, get_index, list_documents, query
 from app.security import UI_HEADERS
 
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
@@ -14,6 +15,11 @@ app = FastAPI(title="RAG API", description="RAG application powered by LlamaInde
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_EXTS = {".pdf", ".txt", ".md"}
 MAX_TOP_K = 20
+
+
+@app.exception_handler(DataDirEmptyError)
+async def data_dir_empty(request: Request, exc: DataDirEmptyError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 def safe_filename(filename: str | None) -> str:
@@ -69,6 +75,10 @@ async def upload_files(files: list[UploadFile]):
             )
         names.append(name)
 
+    # Before writing: an upload into an unexpectedly empty data directory would
+    # make it look intact, and the next start would drop everything else.
+    get_index()
+
     saved_paths: list[Path] = []
     for file, name in zip(files, names):
         dest = DATA_DIR / name
@@ -79,6 +89,20 @@ async def upload_files(files: list[UploadFile]):
     counts = add_documents(saved_paths)
     summary = ", ".join(f"{n} {status}" for status, n in counts.items())
     return {"message": f"Files: {summary}.", "files": counts}
+
+
+@app.get("/documents")
+async def get_documents():
+    """List documents, including any that are on disk or in the index only."""
+    return {"documents": list_documents()}
+
+
+@app.delete("/documents/{name:path}")
+async def remove_document(name: str):
+    """Delete a document's file and everything indexed from it."""
+    if not delete_document(name):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"message": "Document deleted.", "name": name}
 
 
 @app.post("/query", response_model=QueryResponse)
