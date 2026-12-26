@@ -17,6 +17,7 @@ Two judges share one interface, ``judge(answer, context) -> bool``:
 """
 from __future__ import annotations
 
+import random
 import re
 from typing import Callable
 
@@ -40,6 +41,31 @@ def cohen_kappa(a: list[bool], b: list[bool]) -> float:
     if p_e == 1:
         return 1.0 if p_o == 1 else 0.0
     return (p_o - p_e) / (1 - p_e)
+
+
+def bootstrap_kappa_ci(
+    a: list[bool], b: list[bool], n_boot: int = 2000, alpha: float = 0.05, seed: int = 0
+) -> tuple[float, float]:
+    """Percentile bootstrap CI for Cohen's kappa (Efron & Tibshirani, 1993).
+
+    Resamples item pairs with replacement; deterministic for a fixed seed.
+    With n~30 the interval is wide, which is the point: it makes the
+    uncertainty of a small hand-labelled set explicit.
+    """
+    if len(a) != len(b) or not a:
+        raise ValueError("need two equal-length, non-empty label lists")
+    if n_boot < 1 or not 0 < alpha < 1:
+        raise ValueError("n_boot must be >= 1 and 0 < alpha < 1")
+    rng = random.Random(seed)
+    n = len(a)
+    stats = []
+    for _ in range(n_boot):
+        idx = [rng.randrange(n) for _ in range(n)]
+        stats.append(cohen_kappa([a[i] for i in idx], [b[i] for i in idx]))
+    stats.sort()
+    lo = stats[int((alpha / 2) * n_boot)]
+    hi = stats[min(n_boot - 1, int((1 - alpha / 2) * n_boot))]
+    return lo, hi
 
 
 def confusion(human: list[bool], judge: list[bool]) -> dict:
@@ -91,13 +117,17 @@ class LLMJudge:
         return word == "FAITHFUL"
 
 
-def agreement_report(items: list[dict], judge) -> dict:
-    """Score a judge against hand labels. Items need answer, context, human_faithful."""
+def agreement_report(items: list[dict], judge, n_boot: int = 2000, seed: int = 0) -> dict:
+    """Score a judge against hand labels. Items need answer, context, human_faithful.
+
+    Includes a seeded 95% percentile-bootstrap CI for kappa (``kappa_ci``).
+    """
     human = [bool(i["human_faithful"]) for i in items]
     pred = [judge.judge(i["answer"], i["context"]) for i in items]
     return {
         "n": len(items),
         "accuracy": sum(h == p for h, p in zip(human, pred)) / len(items),
         "kappa": cohen_kappa(human, pred),
+        "kappa_ci": bootstrap_kappa_ci(human, pred, n_boot=n_boot, seed=seed),
         **confusion(human, pred),
     }
