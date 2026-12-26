@@ -48,6 +48,18 @@ def test_health(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_ui_is_served_with_csp_and_its_script(client):
+    page = client.get("/")
+    assert page.status_code == 200
+    csp = page.headers["content-security-policy"]
+    assert "script-src 'self';" in csp
+    assert page.headers["x-content-type-options"] == "nosniff"
+
+    script = client.get("/app.js")
+    assert script.status_code == 200
+    assert script.headers["content-type"].startswith("text/javascript")
+
+
 def test_query_returns_answer_and_sources(client):
     r = client.post("/query", json={"question": "What is RAG?", "top_k": 5})
     assert r.status_code == 200
