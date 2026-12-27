@@ -187,6 +187,9 @@ def test_zero_similarity_score_is_kept(rag, monkeypatch):
     class Response(NS):
         __str__ = lambda self: "ok"  # noqa: E731
 
-    engine = NS(query=lambda q: Response(source_nodes=nodes))
+    engine = NS(
+        retrieve=lambda bundle: nodes,
+        synthesize=lambda bundle, found: Response(source_nodes=found),
+    )
     monkeypatch.setattr(rag, "_index", NS(as_query_engine=lambda **kw: engine))
     assert [s["score"] for s in rag.query("q")["sources"]] == [0.0, 0.1235, None]

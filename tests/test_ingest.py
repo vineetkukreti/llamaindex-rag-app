@@ -344,11 +344,14 @@ def test_real_index_repairs_text_garbled_by_older_versions(rag, monkeypatch):
     VectorStoreIndex.from_documents(old).storage_context.persist(str(rag.STORAGE_DIR))
 
     inserted = []
-    insert = VectorStoreIndex.insert
+    insert_nodes = VectorStoreIndex.insert_nodes
     monkeypatch.setattr(
         VectorStoreIndex,
-        "insert",
-        lambda self, doc, **kw: (inserted.append(doc.metadata["file_name"]), insert(self, doc, **kw)),
+        "insert_nodes",
+        lambda self, nodes, **kw: (
+            inserted.extend(n.metadata["file_name"] for n in nodes),
+            insert_nodes(self, nodes, **kw),
+        ),
     )
     assert stored(rag) == ([SENTENCE] * 3, 3)
     assert sorted(inserted) == ["wide.txt", "windows.txt"]  # plain UTF-8 is not embedded again

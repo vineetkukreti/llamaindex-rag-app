@@ -11,7 +11,7 @@ This module does not import llama_index, so it can be tested without it.
 
 import hashlib
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 _CONTENT_ID = re.compile(r"(.+)#[0-9a-f]{64}#\d+", re.DOTALL)
@@ -88,8 +88,20 @@ def remove_missing(index, paths: Iterable[Path], root: Path) -> bool:
     return bool(gone)
 
 
+def replace_documents(index, new: list, stale: Iterable[str]) -> None:
+    """Insert ``new`` documents, then delete the ones with ``stale`` IDs."""
+    for doc in new:
+        index.insert(doc)
+    _delete_ids(index, stale)
+
+
 def sync_file(
-    index, documents: list, path: Path, root: Path, content: bytes | None = None
+    index,
+    documents: list,
+    path: Path,
+    root: Path,
+    content: bytes | None = None,
+    replace: Callable[..., None] = replace_documents,
 ) -> str:
     """Make ``index`` hold exactly ``documents`` for ``path``.
 
@@ -98,7 +110,8 @@ def sync_file(
     the version already indexed. A file that was read but holds no text does
     remove it, because that text is no longer in the file. New content is
     inserted before stale content is deleted, so a failed embedding call leaves
-    the previous version searchable, and a retry completes the sync.
+    the previous version searchable, and a retry completes the sync. ``replace``
+    makes the change, with the arguments of ``replace_documents``.
     """
     if not documents:
         return "failed"
@@ -108,9 +121,7 @@ def sync_file(
     missing = [d for d in wanted if d.id_ not in existing]
     stale = existing - {d.id_ for d in wanted}
 
-    for doc in missing:
-        index.insert(doc)
-    _delete_ids(index, stale)
+    replace(index, missing, stale)
 
     if not wanted:
         return "failed"

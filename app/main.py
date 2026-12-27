@@ -7,9 +7,13 @@ from pydantic import BaseModel, Field
 
 from app.config import DATA_DIR
 from app.ingest import DataDirEmptyError
+from app.locks import write_lock
 from app.rag import add_documents, delete_document, get_index, list_documents, query
 from app.security import UI_HEADERS
 
+# Routes that read files, use the index or call OpenAI are plain ``def``, so
+# FastAPI runs them in worker threads. As ``async def``, one slow answer would
+# stop the server from replying to anyone, health checks included.
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -56,7 +60,7 @@ class QueryResponse(BaseModel):
 
 
 @app.post("/upload")
-async def upload_files(files: list[UploadFile]):
+def upload_files(files: list[UploadFile]):
     """Upload PDF, TXT, or MD files to the knowledge base."""
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
@@ -75,30 +79,33 @@ async def upload_files(files: list[UploadFile]):
             )
         names.append(name)
 
-    # Before writing: an upload into an unexpectedly empty data directory would
-    # make it look intact, and the next start would drop everything else.
-    get_index()
+    # Locked from before the first write, so that no other request indexes a
+    # half-written file, or writes to or deletes the same one.
+    with write_lock:
+        # Before writing: an upload into an unexpectedly empty data directory
+        # would make it look intact, and the next start would drop everything else.
+        get_index()
 
-    saved_paths: list[Path] = []
-    for file, name in zip(files, names):
-        dest = DATA_DIR / name
-        with open(dest, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-        saved_paths.append(dest)
+        saved_paths: list[Path] = []
+        for file, name in zip(files, names):
+            dest = DATA_DIR / name
+            with open(dest, "wb") as f:
+                shutil.copyfileobj(file.file, f)
+            saved_paths.append(dest)
 
-    result = add_documents(saved_paths)
+        result = add_documents(saved_paths)
     summary = ", ".join(f"{n} {status}" for status, n in result["files"].items())
     return {"message": f"Files: {summary}.", **result}
 
 
 @app.get("/documents")
-async def get_documents():
+def get_documents():
     """List documents, including any that are on disk or in the index only."""
     return {"documents": list_documents()}
 
 
 @app.delete("/documents/{name:path}")
-async def remove_document(name: str):
+def remove_document(name: str):
     """Delete a document's file and everything indexed from it."""
     if not delete_document(name):
         raise HTTPException(status_code=404, detail="Document not found.")
@@ -106,7 +113,7 @@ async def remove_document(name: str):
 
 
 @app.post("/query", response_model=QueryResponse)
-async def query_documents(req: QueryRequest):
+def query_documents(req: QueryRequest):
     """Ask a question against the indexed documents."""
     result = query(req.question, top_k=req.top_k)
     return result
