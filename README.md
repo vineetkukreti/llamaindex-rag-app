@@ -124,7 +124,7 @@ This covers scripts in the browser only. A document can still contain instructio
 
 ## Evaluation harness
 
-`evals/` is a self-contained retrieval eval (standard library only, no API key, deterministic):
+The core of `evals/` is a self-contained retrieval eval (standard library only, no API key, deterministic):
 
 - `golden.jsonl`: 15 answerable questions, each labelled with verbatim **evidence spans** (so labels do not depend on chunking), including a **table slice** (answers live only in a markdown table) and 5 **unanswerable** questions for abstention.
 - `metrics.py`: recall@k (fraction of evidence spans in the top k), MRR, nearest-rank p50/p95, and correct/false abstention rates.
@@ -139,7 +139,45 @@ Baseline results (BM25, k=3, abstain if top-1 BM25 score < 3.0), from `make benc
 | 400/60 | 8 | 1.000 | 0.933 | 1.000 | 1.00 | 0.13 | 0.006 | 0.009 |
 | 800/120 | 5 | 1.000 | 1.000 | 1.000 | 1.00 | 0.13 | 0.005 | 0.007 |
 
-Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
+Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. With the app's own splitter it would be just 3 chunks, all of which the default `top_k` of 3 returns, so the app's search is measured on [SciFact](#vector-search-on-a-public-benchmark-scifact) instead. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
+
+### Vector search on a public benchmark (SciFact)
+
+`evals/scifact.py` runs the app's kind of index (LlamaIndex's default splitter and `VectorStoreIndex`) on SciFact: 5,183 scientific abstracts and 300 claims, each labelled with the abstracts that bear on it (Wadden et al., 2020, https://arxiv.org/abs/2004.14974; BEIR version, https://arxiv.org/abs/2104.08663). It compares dense search with BM25 and with a hybrid of the two (reciprocal rank fusion, Cormack et al., 2009). Recall@k is the share of a claim's labelled abstracts found in the top k chunks, so k means the same as the app's `top_k`.
+
+Results from `make scifact`, with the free local model `BAAI/bge-small-en-v1.5`:
+
+| ranker | recall@1 | recall@3 | recall@5 | recall@10 | recall@20 | nDCG@10 | published nDCG@10 |
+|---|---|---|---|---|---|---|---|
+| BM25 | 0.533 | 0.677 | 0.730 | 0.782 | 0.827 | 0.669 | 0.679 / 0.665 ([Pyserini](https://castorini.github.io/pyserini/2cr/beir.html), flat / multifield) |
+| dense | 0.579 | 0.710 | 0.769 | 0.845 | 0.875 | 0.720 | 0.713 ([model card](https://huggingface.co/BAAI/bge-small-en-v1.5)) |
+| hybrid | 0.576 | 0.706 | 0.765 | 0.835 | 0.896 | 0.714 | |
+
+Differences in recall, with paired 95% bootstrap intervals over the 300 claims (selected rows; the command prints all of them):
+
+| difference | mean | 95% interval |
+|---|---|---|
+| dense: k=5 minus k=3 | +0.059 | [+0.035, +0.084] |
+| dense: k=10 minus k=5 | +0.077 | [+0.049, +0.108] |
+| dense: k=20 minus k=10 | +0.030 | [+0.013, +0.048] |
+| BM25 minus dense, k=3 | -0.032 | [-0.080, +0.014] |
+| BM25 minus dense, k=10 | -0.063 | [-0.109, -0.020] |
+| hybrid minus dense, k=3 | -0.003 | [-0.039, +0.033] |
+| hybrid minus dense, k=20 | +0.021 | [-0.015, +0.053] |
+
+- **The harness agrees with published scores** to within about 0.01 nDCG, which is a check on the splitter, search and metric code together.
+- **The default `top_k` of 3 leaves evidence behind.** Going from 3 to 10 chunks raises recall from 0.710 to 0.845. The default is unchanged, because this does not show whether the extra chunks lead to better answers.
+- **No clear gain from hybrid search.** Every interval for hybrid minus dense includes zero, so the app stays with dense search alone.
+
+Caveats: the app embeds with `text-embedding-3-small`, which has not been measured, and also embeds file metadata, which this eval leaves out. Nearly every abstract fits in one chunk, so this says little about chunk size or long documents. The intervals are not adjusted for making several comparisons.
+
+```bash
+python -m evals.scifact                 # shows the plan, sends nothing
+pip install fastembed && make scifact   # free, local; downloads SciFact (2.8 MB) and the model
+python -m evals.scifact --download --openai text-embedding-3-small   # paid, needs OPENAI_API_KEY
+```
+
+The first run took 8 minutes on a laptop CPU, most of it embedding. Vectors are cached in `evals/.cache/` (git-ignored), so a repeat takes about 30 seconds and makes no embedding calls.
 
 ### Near-duplicate stress test
 
@@ -173,7 +211,7 @@ Not when the copies disagree. `evals/rerank.py` implements a near-duplicate filt
 
 So the app does not filter near-duplicates at query time. Choosing the right copy needs information that similarity lacks, such as version or source. Ingestion already handles one case: re-uploading a file under the same name replaces its old version.
 
-Caveats: one question is worth 0.067 recall, so small differences mean little, and the settings are a fixed grid, not tuned. BM25 breaks score ties by index position, which is why both index orders are reported. These results are for BM25 on a tiny corpus; the app's dense retrieval has not been measured.
+Caveats: one question is worth 0.067 recall, so small differences mean little, and the settings are a fixed grid, not tuned. BM25 breaks score ties by index position, which is why both index orders are reported. These results are for BM25 on a tiny corpus; the filters have not been tested with dense retrieval.
 
 ### Judge reliability (faithfulness)
 
@@ -286,6 +324,7 @@ make test      # python -m pytest -q -x
 ```
 
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
+- `tests/test_scifact.py`: the SciFact benchmark on a tiny stand-in archive, with nothing downloaded: metrics and rank fusion against hand-worked values, paired intervals, refusal of an unexpected archive, vector caching, and a full run through real LlamaIndex (skipped if `llama-index` is not installed).
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
