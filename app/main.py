@@ -1,3 +1,4 @@
+import logging
 import shutil
 from pathlib import Path
 
@@ -6,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import DATA_DIR
-from app.ingest import DataDirEmptyError
+from app.ingest import DataDirEmptyError, EmbeddingFailedError, staging_dir
 from app.locks import write_lock
 from app.rag import add_documents, delete_document, get_index, list_documents, query
 from app.security import UI_HEADERS
@@ -16,13 +17,16 @@ from app.security import UI_HEADERS
 # stop the server from replying to anyone, health checks included.
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
 
+logger = logging.getLogger(__name__)
+
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_EXTS = {".pdf", ".txt", ".md"}
 MAX_TOP_K = 20
 
 
 @app.exception_handler(DataDirEmptyError)
-async def data_dir_empty(request: Request, exc: DataDirEmptyError):
+@app.exception_handler(EmbeddingFailedError)
+async def unavailable(request: Request, exc: RuntimeError):
     return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
@@ -61,7 +65,10 @@ class QueryResponse(BaseModel):
 
 @app.post("/upload")
 def upload_files(files: list[UploadFile]):
-    """Upload PDF, TXT, or MD files to the knowledge base."""
+    """Upload PDF, TXT, or MD files to the knowledge base.
+
+    If the request fails, no document has changed.
+    """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided.")
 
@@ -77,23 +84,34 @@ def upload_files(files: list[UploadFile]):
                 detail=f"Unsupported file type: {ext or '(none)'}. "
                 f"Allowed: {sorted(ALLOWED_EXTS)}",
             )
+        # Only one could survive. Case is ignored because some disks ignore it.
+        if name.casefold() in (other.casefold() for other in names):
+            raise HTTPException(
+                status_code=400,
+                detail=f"More than one file is named {name!r} (ignoring case). "
+                "Rename one and try again.",
+            )
         names.append(name)
 
-    # Locked from before the first write, so that no other request indexes a
-    # half-written file, or writes to or deletes the same one.
+    # Locked from before the first write, because uploads share one staging
+    # folder and no other request may write to or delete the same document.
     with write_lock:
         # Before writing: an upload into an unexpectedly empty data directory
         # would make it look intact, and the next start would drop everything else.
         get_index()
 
-        saved_paths: list[Path] = []
-        for file, name in zip(files, names):
-            dest = DATA_DIR / name
-            with open(dest, "wb") as f:
-                shutil.copyfileobj(file.file, f)
-            saved_paths.append(dest)
-
-        result = add_documents(saved_paths)
+        try:
+            with staging_dir(DATA_DIR) as staging:
+                for file, name in zip(files, names):
+                    with open(staging / name, "wb") as f:
+                        shutil.copyfileobj(file.file, f)
+                result = add_documents([DATA_DIR / name for name in names], staging)
+        except OSError as exc:
+            logger.exception("Saving an upload failed")
+            raise HTTPException(
+                status_code=503,
+                detail="The server could not save the files. No documents were changed.",
+            ) from exc
     summary = ", ".join(f"{n} {status}" for status, n in result["files"].items())
     return {"message": f"Files: {summary}.", **result}
 

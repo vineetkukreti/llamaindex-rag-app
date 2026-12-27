@@ -1,4 +1,6 @@
 import logging
+import os
+import shutil
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -22,12 +24,14 @@ from llama_index.llms.openai import OpenAI
 from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
 from app.decode import UnreadableFileError, decode_text
 from app.ingest import (
+    EmbeddingFailedError,
     assign_ids,
     file_key,
     ids_by_key,
     list_source_files,
     remove_key,
     remove_missing,
+    remove_staging,
     replace_documents,
     sync_file,
 )
@@ -56,8 +60,8 @@ class LoadedFile(NamedTuple):
     reason: str | None  # what went wrong or needs checking, safe for clients
 
 
-def _read_file(path: Path) -> LoadedFile:
-    content = path.read_bytes()
+def _read_file(path: Path, source: Path) -> LoadedFile:
+    content = source.read_bytes()
     text = reason = None
     if path.suffix.lower() in TEXT_EXTS:
         try:
@@ -69,7 +73,7 @@ def _read_file(path: Path) -> LoadedFile:
         # differs, which replaces the garbled text older versions indexed.
         content = text.encode()
 
-    documents = SimpleDirectoryReader(input_files=[str(path)]).load_data()
+    documents = SimpleDirectoryReader(input_files=[str(source)]).load_data()
     if text is not None:
         documents[0].set_content(text)  # the reader's own decoding is lossy
 
@@ -85,8 +89,12 @@ def _read_file(path: Path) -> LoadedFile:
     return LoadedFile(documents, content, reason)
 
 
-def _load_file(path: Path) -> LoadedFile:
-    loaded = _read_file(path)
+def _load_file(path: Path, source: Path | None = None) -> LoadedFile:
+    """Read ``path``, or its new version waiting at ``source``."""
+    loaded = _read_file(path, source or path)
+    for doc in loaded.documents:
+        if "file_path" in doc.metadata:
+            doc.metadata["file_path"] = str(path)  # not where it was waiting
     if loaded.reason:
         # Files put in the data directory by hand have no upload response.
         logger.warning("%r: %s", path.name, loaded.reason)
@@ -104,7 +112,15 @@ def _build_index(paths: list[Path]) -> VectorStoreIndex:
 
 
 def _persist(index: VectorStoreIndex) -> None:
-    index.storage_context.persist(persist_dir=str(STORAGE_DIR))
+    """Save the index. If writing fails, e.g. on a full disk, the old save stays."""
+    tmp = STORAGE_DIR / ".saving"
+    shutil.rmtree(tmp, ignore_errors=True)  # left behind if a save was cut short
+    try:
+        index.storage_context.persist(persist_dir=str(tmp))
+        for file in tmp.iterdir():
+            os.replace(file, STORAGE_DIR / file.name)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _load_saved() -> VectorStoreIndex | None:
@@ -128,20 +144,69 @@ class _Prepared:
         self._index.docstore.set_document_hash(doc.id_, doc.hash)
 
 
-def _replace(index: VectorStoreIndex, new: list[Document], stale: Iterable[str]) -> None:
-    """``replace_documents`` in one step, as seen by searches in other threads.
+class _Change(NamedTuple):
+    """An embedded change that has not been applied to the index yet."""
 
-    The slow part, embedding, comes first and leaves the index alone. So queries
-    keep running on the old version, and if it fails nothing has changed.
-    """
+    new: list[Document]
+    nodes: dict[str, list[BaseNode]]
+    stale: set[str]
+
+
+def _prepare(new: list[Document], stale: Iterable[str]) -> _Change:
+    """Do the slow part of a change, embedding, which leaves the index alone."""
     nodes = {doc.id_: run_transformations([doc], Settings.transformations) for doc in new}
     flat = [node for group in nodes.values() for node in group]
     if flat:
         vectors = embed_nodes(flat, Settings.embed_model)
         for node in flat:
             node.embedding = vectors[node.node_id]
+    return _Change(new, nodes, set(stale))
+
+
+def _apply(index: VectorStoreIndex, changes: Iterable[_Change]) -> None:
+    """Make prepared changes in one step, as seen by searches in other threads."""
     with search_lock:
-        replace_documents(_Prepared(index, nodes), new, stale)
+        for new, nodes, stale in changes:
+            replace_documents(_Prepared(index, nodes), new, stale)
+
+
+def _replace(index: VectorStoreIndex, new: list[Document], stale: Iterable[str]) -> None:
+    """``replace_documents``, but queries see the old version until it is done."""
+    _apply(index, [_prepare(new, stale)])
+
+
+def _commit(index: VectorStoreIndex, changes: list[_Change], staged: dict[Path, Path]) -> None:
+    """Move staged files into place and update the index: all of it or nothing.
+
+    ``staged`` maps each file to its new version. The files go first: if the
+    server is killed halfway, the next start indexes whatever is on disk.
+    """
+    global _index
+    undo: list[tuple[Path, Path | None]] = []
+    try:
+        for path, source in staged.items():
+            backup = None
+            if path.exists():
+                backup = source.with_name(f".old-{source.name}")  # uploads never start with "."
+                shutil.copy2(path, backup)
+            os.replace(source, path)
+            undo.append((path, backup))
+        if any(change.new or change.stale for change in changes):
+            _apply(index, changes)
+            _persist(index)
+    except BaseException:
+        # Drop the copy in memory: the next request loads the saved one, which
+        # matches the restored files, so that needs no embedding calls.
+        _index = None
+        try:
+            for path, backup in reversed(undo):
+                if backup:
+                    os.replace(backup, path)
+                else:
+                    path.unlink()
+        except OSError as exc:  # must not be reported as "no documents were changed"
+            raise RuntimeError("An upload failed and could not be undone") from exc
+        raise
 
 
 def _sync(index: VectorStoreIndex, path: Path) -> tuple[str, str | None]:
@@ -201,8 +266,14 @@ def _loaded_or_saved() -> VectorStoreIndex | None:
         return _index if _index is not None else _load_saved()
 
 
-def add_documents(file_paths: list[Path]) -> dict:
-    """Index files idempotently.
+def add_documents(file_paths: list[Path], staging: Path | None = None) -> dict:
+    """Index files idempotently, all of them or, after an error, none.
+
+    With ``staging``, the new version of each file waits in that folder under
+    the same name, and is moved to its path in ``file_paths`` once everything is
+    embedded. After an error both the files and the index are as they were.
+    Raises ``EmbeddingFailedError`` if a file cannot be embedded. A file that
+    cannot be read is not moved, so any earlier version stays.
 
     Re-adding an unchanged file is a no-op (no embedding calls), and a changed
     file replaces its previous version. ``files`` in the result counts the
@@ -213,18 +284,35 @@ def add_documents(file_paths: list[Path]) -> dict:
     paths = list(dict.fromkeys(file_paths))
     counts = {"added": 0, "updated": 0, "unchanged": 0, "failed": 0}
     details = []
+    changes: list[_Change] = []
+    staged: dict[Path, Path] = {}
+
+    def prepare(_index, new, stale):
+        changes.append(_prepare(new, stale))
+
     with write_lock:
-        # Uploads are saved to DATA_DIR first, so a fresh build must skip them
-        # or they would be reported as unchanged.
+        # These files may already be in DATA_DIR, so a fresh build must skip
+        # them or they would be reported as unchanged.
         index = get_index(skip=paths)
         for path in paths:
-            status, reason = _sync(index, path)
+            source = staging / path.name if staging else path
+            documents, content, reason = _load_file(path, source)
+            try:
+                status = sync_file(index, documents, path, DATA_DIR, content, prepare)
+            except Exception as exc:
+                logger.exception("Embedding %r failed", path.name)
+                raise EmbeddingFailedError(
+                    f"{path.name!r} could not be indexed because the embedding service "
+                    "failed. No documents were changed. Try again later."
+                ) from exc
+            if staging and documents:
+                staged[path] = source
+            elif staging and path.exists():
+                reason = f"{reason} The previous version was kept."
             counts[status] += 1
             details.append({"name": path.name, "status": status, "reason": reason})
 
-        # A failed file counts: if it was emptied, its old text has been removed.
-        if counts["unchanged"] < len(paths):
-            _persist(index)
+        _commit(index, changes, staged)
     return {"files": counts, "details": details}
 
 
@@ -277,6 +365,7 @@ def delete_document(name: str) -> bool:
             removed = index is not None and remove_key(index, key, DATA_DIR)
         if removed:
             _persist(index)
+        remove_staging(DATA_DIR)  # may hold a copy, if an upload was cut short
     return path is not None or removed
 
 

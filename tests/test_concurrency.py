@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from app.ingest import EmbeddingFailedError
 from tests.test_api import client  # noqa: F401  (fixture; skips without fastapi)
 from tests.test_ingest import break_embeddings, build, rag, stored, write_pdf  # noqa: F401
 
@@ -60,7 +61,7 @@ def test_health_answers_while_another_request_is_slow(
         assert slow.result(WAIT).status_code == 200
 
 
-def test_no_other_request_can_index_a_half_written_upload(client, monkeypatch, pool):  # noqa: F811
+def test_no_other_request_can_change_files_during_an_upload(client, monkeypatch, pool):  # noqa: F811
     import app.main as main
     from app.locks import write_lock
 
@@ -167,7 +168,7 @@ def test_failed_embedding_changes_no_page(live, monkeypatch):
     write_pdf(f, "new one", "new two")
     with monkeypatch.context() as m:
         break_embeddings(m)
-        with pytest.raises(RuntimeError, match="embedding API down"):
+        with pytest.raises(EmbeddingFailedError, match="doc.pdf"):
             live.add_documents([f])
     assert stored(live) == (["old one", "old two"], 2)
     assert live.add_documents([f])["files"]["updated"] == 1

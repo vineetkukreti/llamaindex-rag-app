@@ -11,7 +11,9 @@ This module does not import llama_index, so it can be tested without it.
 
 import hashlib
 import re
-from collections.abc import Callable, Iterable
+import shutil
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 _CONTENT_ID = re.compile(r"(.+)#[0-9a-f]{64}#\d+", re.DOTALL)
@@ -19,6 +21,10 @@ _CONTENT_ID = re.compile(r"(.+)#[0-9a-f]{64}#\d+", re.DOTALL)
 
 class DataDirEmptyError(RuntimeError):
     """The data directory has no documents, but the saved index does."""
+
+
+class EmbeddingFailedError(RuntimeError):
+    """A file could not be embedded. The message is safe to show to clients."""
 
 
 def file_key(path: Path, root: Path) -> str:
@@ -141,3 +147,26 @@ def list_source_files(directory: Path, exts: Iterable[str], skip: Iterable[Path]
         and not any(part.startswith(".") for part in p.relative_to(directory).parts)
         and p.resolve() not in skipped
     )
+
+
+def _staging_path(root: Path) -> Path:
+    # Inside ``root``, so that moving a file into place is a rename on one disk,
+    # which cannot leave it half-written. Hidden, so it is never indexed.
+    return root / ".rag-upload"
+
+
+def remove_staging(root: Path) -> None:
+    """Remove copies left behind if the server was killed during an upload."""
+    shutil.rmtree(_staging_path(root), ignore_errors=True)
+
+
+@contextmanager
+def staging_dir(root: Path) -> Iterator[Path]:
+    """An empty folder for new uploads, removed afterwards. Needs ``write_lock``."""
+    remove_staging(root)
+    path = _staging_path(root)
+    path.mkdir()
+    try:
+        yield path
+    finally:
+        remove_staging(root)
