@@ -13,6 +13,7 @@ from llama_index.core import (
     VectorStoreIndex,
     load_index_from_storage,
 )
+from llama_index.core.base.embeddings.base import BaseEmbedding
 from llama_index.core.indices.utils import embed_nodes
 from llama_index.core.ingestion import run_transformations
 from llama_index.core.schema import BaseNode
@@ -34,10 +35,16 @@ from app.ingest import (
 from app.locks import search_lock, write_lock
 from app.prompts import QA_MESSAGES, REFINE_MESSAGES, REFUSAL
 
-Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
-Settings.embed_model = OpenAIEmbedding(
-    model="text-embedding-3-small", api_key=OPENAI_API_KEY
+# Somebody is waiting for an answer, so each call for a question is tried twice at
+# most. By default LlamaIndex retries a client that itself retries: 12 requests for
+# one answer, and more than 50 seconds of trying to embed one question.
+Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY, max_retries=1, timeout=30)
+_QUESTION_EMBED_MODEL = OpenAIEmbedding(
+    model="text-embedding-3-small", api_key=OPENAI_API_KEY, max_retries=1, timeout=10
 )
+# Files keep the patient defaults: a large one can hit the rate limit for a while.
+_FILE_EMBED_MODEL = OpenAIEmbedding(model="text-embedding-3-small", api_key=OPENAI_API_KEY)
+Settings.embed_model = _FILE_EMBED_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +55,13 @@ QA_TEMPLATE = ChatPromptTemplate.from_messages(QA_MESSAGES)
 REFINE_TEMPLATE = ChatPromptTemplate.from_messages(REFINE_MESSAGES)
 
 _index: VectorStoreIndex | None = None
+
+
+def _question_embed_model() -> BaseEmbedding:
+    # If Settings was given another model, questions must use that one too:
+    # vectors from different models cannot be compared.
+    model = Settings.embed_model
+    return _QUESTION_EMBED_MODEL if model is _FILE_EMBED_MODEL else model
 
 
 class LoadedFile(NamedTuple):
@@ -289,7 +303,8 @@ def query(question: str, top_k: int = 3) -> dict:
     # The two slow steps, embedding the question and writing the answer, are
     # outside the lock, so they can overlap with other queries and uploads.
     bundle = QueryBundle(question)
-    bundle.embedding = Settings.embed_model.get_agg_embedding_from_queries(bundle.embedding_strs)
+    embed_model = _question_embed_model()
+    bundle.embedding = embed_model.get_agg_embedding_from_queries(bundle.embedding_strs)
     with search_lock:
         # Creating the engine reads the index too: it lists the node IDs.
         query_engine = index.as_query_engine(

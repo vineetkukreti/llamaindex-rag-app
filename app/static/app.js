@@ -19,6 +19,16 @@ function addMsg(text, cls) {
   return div;
 }
 
+// The server's explanation of a failed request. The body is not JSON if the
+// server crashed, and `detail` is a list if the input was rejected.
+async function errorText(res) {
+  const data = await res.json().catch(() => null);
+  const detail = data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && detail[0]?.msg) return detail.map(d => d.msg).join(' ');
+  return `The server reported an error (${res.status}).`;
+}
+
 function showTyping() {
   const div = document.createElement('div');
   div.className = 'msg bot typing';
@@ -69,14 +79,14 @@ async function uploadFiles() {
 
   try {
     const res = await fetch('/upload', { method: 'POST', body: formData });
-    const data = await res.json();
     if (res.ok) {
+      const data = await res.json();
       addMsg(data.message, 'system');
       for (const f of data.details || []) {
         if (f.reason) addMsg(`${f.name}: ${f.reason}`, f.status === 'failed' ? 'error' : 'system');
       }
     } else {
-      addMsg(data.detail || 'Upload failed.', 'error');
+      addMsg(await errorText(res), 'error');
     }
   } catch {
     addMsg('Upload failed. Is the server running?', 'error');
@@ -101,16 +111,16 @@ async function askQuestion() {
       body: JSON.stringify({ question }),
     });
     removeTyping();
-    const data = await res.json();
 
     if (res.ok) {
+      const data = await res.json();
       const botDiv = addMsg(data.answer, 'bot');
 
       if (data.sources && data.sources.length) {
         botDiv.appendChild(renderSources(data.sources));
       }
     } else {
-      addMsg(data.detail || 'Something went wrong.', 'error');
+      addMsg(await errorText(res), 'error');
     }
   } catch {
     removeTyping();

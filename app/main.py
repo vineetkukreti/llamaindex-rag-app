@@ -1,6 +1,8 @@
+import logging
 import shutil
 from pathlib import Path
 
+import openai
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -10,11 +12,14 @@ from app.ingest import DataDirEmptyError
 from app.locks import write_lock
 from app.rag import add_documents, delete_document, get_index, list_documents, query
 from app.security import UI_HEADERS
+from app.upstream import describe
 
 # Routes that read files, use the index or call OpenAI are plain ``def``, so
 # FastAPI runs them in worker threads. As ``async def``, one slow answer would
 # stop the server from replying to anyone, health checks included.
 app = FastAPI(title="RAG API", description="RAG application powered by LlamaIndex")
+
+logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_EXTS = {".pdf", ".txt", ".md"}
@@ -24,6 +29,13 @@ MAX_TOP_K = 20
 @app.exception_handler(DataDirEmptyError)
 async def data_dir_empty(request: Request, exc: DataDirEmptyError):
     return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(openai.OpenAIError)
+async def openai_failed(request: Request, exc: openai.OpenAIError):
+    status, detail = describe(exc)
+    logger.error("%s %s: OpenAI call failed", request.method, request.url.path, exc_info=exc)
+    return JSONResponse(status_code=status, content={"detail": detail})
 
 
 def safe_filename(filename: str | None) -> str:
