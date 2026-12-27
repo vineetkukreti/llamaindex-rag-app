@@ -24,7 +24,10 @@ def client(tmp_path, monkeypatch):
 
     def add_documents(paths):
         calls["add"].append(list(paths))
-        return {"added": len(paths), "updated": 0, "unchanged": 0, "failed": 0}
+        return {
+            "files": {"added": len(paths), "updated": 0, "unchanged": 0, "failed": 0},
+            "details": [{"name": p.name, "status": "added", "reason": None} for p in paths],
+        }
 
     def query(question, top_k=3):
         calls["query"].append((question, top_k))
@@ -98,6 +101,7 @@ def test_upload_saves_and_indexes(client):
     assert r.json() == {
         "message": "Files: 1 added, 0 updated, 0 unchanged, 0 failed.",
         "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 0},
+        "details": [{"name": "notes.md", "status": "added", "reason": None}],
     }
 
 

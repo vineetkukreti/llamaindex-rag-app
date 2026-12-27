@@ -39,6 +39,7 @@ const report = () => setTimeout(() => fetch('/report', {
   body: JSON.stringify({
     sources: [...document.querySelectorAll('.source-item')].map(e => e.textContent),
     summary: document.querySelector('.sources summary')?.textContent,
+    messages: [...document.querySelectorAll('.msg')].map(e => [e.className, e.textContent]),
     images: document.querySelectorAll('img').length,
   }),
 }), 500);
@@ -50,6 +51,23 @@ new MutationObserver((_, seen) => {
 document.getElementById('questionInput').value = 'hello';
 document.getElementById('sendBtn').click();
 """
+UPLOAD = REPORT + """
+new MutationObserver((_, seen) => {
+  if (document.querySelector('.msg.error')) { seen.disconnect(); report(); }
+}).observe(document.body, { childList: true, subtree: true });
+const picked = new DataTransfer();
+picked.items.add(new File(['x'], 'x.txt'));
+document.getElementById('fileInput').files = picked.files;
+document.getElementById('fileInput').dispatchEvent(new Event('change'));
+"""
+UPLOADED = {
+    "message": "Files: 2 added, 0 updated, 0 unchanged, 1 failed.",
+    "details": [
+        {"name": "fine.txt", "status": "added", "reason": None},
+        {"name": "odd.txt", "status": "added", "reason": "check accents"},
+        {"name": f"{PAYLOAD}.txt", "status": "failed", "reason": "no text"},
+    ],
+}
 INJECT = REPORT + f"document.body.insertAdjacentHTML('beforeend', {json.dumps(PAYLOAD)}); report();"
 
 
@@ -88,6 +106,8 @@ def run_page(tmp_path, driver: str, headers: dict) -> dict:
                 result.update(json.loads(body))
                 self.reply(b"{}", "application/json")
                 done.set()
+            elif self.path == "/upload":
+                self.reply(json.dumps(UPLOADED).encode(), "application/json")
             else:
                 answer = {"answer": "stub", "sources": [SOURCE]}
                 self.reply(json.dumps(answer).encode(), "application/json")
@@ -132,6 +152,17 @@ def test_hostile_source_is_shown_as_text(tmp_path, headers):
     assert page["images"] == 0
     assert page["summary"] == "Sources (1)"
     assert page["sources"] == [f"{PAYLOAD}.txt — score: 0.5{SOURCE['text']}"]
+
+
+@needs_chrome
+def test_upload_shows_a_reason_per_problem_file_as_text(tmp_path):
+    page = run_page(tmp_path, UPLOAD, {})
+    assert page["messages"][-3:] == [
+        ["msg system", UPLOADED["message"]],
+        ["msg system", "odd.txt: check accents"],
+        ["msg error", f"{PAYLOAD}.txt: no text"],
+    ]
+    assert not page["pwned"] and page["images"] == 0
 
 
 @needs_chrome

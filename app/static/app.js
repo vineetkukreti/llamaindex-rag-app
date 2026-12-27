@@ -72,6 +72,9 @@ async function uploadFiles() {
     const data = await res.json();
     if (res.ok) {
       addMsg(data.message, 'system');
+      for (const f of data.details || []) {
+        if (f.reason) addMsg(`${f.name}: ${f.reason}`, f.status === 'failed' ? 'error' : 'system');
+      }
     } else {
       addMsg(data.detail || 'Upload failed.', 'error');
     }

@@ -1,6 +1,6 @@
 """Idempotent file ingestion: content-addressed document IDs plus a set diff.
 
-Each document gets the ID ``<file key>#<sha256 of the file bytes>#<part>``, so
+Each document gets the ID ``<file key>#<sha256 of the content>#<part>``, so
 "is this exact file already indexed?" is an ID lookup. LlamaIndex's own
 ``refresh_ref_docs`` is not enough here: its hash covers metadata such as the
 last-modified date (so an unchanged file is re-embedded on another day), and it
@@ -27,12 +27,17 @@ def file_key(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
 
 
-def assign_ids(documents: list, path: Path, root: Path) -> list:
-    """Set content-addressed IDs on the documents loaded from one file."""
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+def assign_ids(documents: list, path: Path, root: Path, content: bytes | None = None) -> list:
+    """Set content-addressed IDs and return the documents that have any text.
+
+    ``content`` is what identifies this version; by default the file's bytes.
+    Parts are numbered before blank ones (e.g. scanned PDF pages) are dropped,
+    so the ID of a page does not depend on which other pages have text.
+    """
+    digest = hashlib.sha256(path.read_bytes() if content is None else content).hexdigest()
     for part, doc in enumerate(documents):
         doc.id_ = f"{file_key(path, root)}#{digest}#{part}"
-    return documents
+    return [doc for doc in documents if doc.text.strip()]
 
 
 def ids_by_key(index, root: Path) -> dict[str | None, set[str]]:
@@ -83,12 +88,15 @@ def remove_missing(index, paths: Iterable[Path], root: Path) -> bool:
     return bool(gone)
 
 
-def sync_file(index, documents: list, path: Path, root: Path) -> str:
+def sync_file(
+    index, documents: list, path: Path, root: Path, content: bytes | None = None
+) -> str:
     """Make ``index`` hold exactly ``documents`` for ``path``.
 
-    Returns ``"added"``, ``"updated"``, ``"unchanged"`` or ``"failed"``. The
-    reader returns no documents for a file it cannot parse; that counts as
-    failed and must not wipe the version already indexed. New content is
+    Returns ``"added"``, ``"updated"``, ``"unchanged"`` or ``"failed"``. Two
+    cases fail. A file that cannot be parsed has no documents, and must not wipe
+    the version already indexed. A file that was read but holds no text does
+    remove it, because that text is no longer in the file. New content is
     inserted before stale content is deleted, so a failed embedding call leaves
     the previous version searchable, and a retry completes the sync.
     """
@@ -96,7 +104,7 @@ def sync_file(index, documents: list, path: Path, root: Path) -> str:
         return "failed"
 
     existing = ids_by_key(index, root).get(file_key(path, root), set())
-    wanted = assign_ids(documents, path, root)
+    wanted = assign_ids(documents, path, root, content)
     missing = [d for d in wanted if d.id_ not in existing]
     stale = existing - {d.id_ for d in wanted}
 
@@ -104,6 +112,8 @@ def sync_file(index, documents: list, path: Path, root: Path) -> str:
         index.insert(doc)
     _delete_ids(index, stale)
 
+    if not wanted:
+        return "failed"
     if not missing and not stale:
         return "unchanged"
     return "updated" if existing else "added"

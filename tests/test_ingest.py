@@ -83,6 +83,25 @@ def test_unparseable_file_keeps_indexed_version(tmp_path):
     assert index.texts() == ["good"]
 
 
+def test_emptied_file_is_forgotten(tmp_path):
+    """Unlike an unparseable file: its old text is known to be gone."""
+    f, index = tmp_path / "a.txt", FakeIndex()
+    f.write_text("secret")
+    sync(index, f, tmp_path)
+    f.write_text("  \n ")
+    assert sync(index, f, tmp_path) == "failed"
+    assert index.texts() == []
+
+
+def test_blank_parts_are_skipped_without_renumbering(tmp_path):
+    f, index = tmp_path / "a.txt", FakeIndex()
+    f.write_text("p1\n \np3")
+    assert sync(index, f, tmp_path) == "added"
+    assert index.texts() == ["p1", "p3"]
+    assert sorted(i.rsplit("#", 1)[1] for i in index.docs) == ["0", "2"]
+    assert sync(index, f, tmp_path) == "unchanged"
+
+
 def test_legacy_random_id_duplicates_are_replaced(tmp_path):
     f, index = tmp_path / "a.txt", FakeIndex()
     f.write_text("p1")
@@ -191,14 +210,14 @@ def test_real_index_upload_cycle_survives_reload(rag):
     f.write_text("version one")
 
     # Cold index: the upload is already in DATA_DIR but must be indexed once.
-    assert rag.add_documents([f, f]) == {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}
+    assert rag.add_documents([f, f])["files"] == {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}
     assert stored(rag) == (["seed text", "version one"], 2)
 
     rag._index = None  # simulate a restart: state must come from disk
-    assert rag.add_documents([f, seed]) == {"added": 0, "updated": 0, "unchanged": 2, "failed": 0}
+    assert rag.add_documents([f, seed])["files"] == {"added": 0, "updated": 0, "unchanged": 2, "failed": 0}
 
     f.write_text("version two")
-    assert rag.add_documents([f]) == {"added": 0, "updated": 1, "unchanged": 0, "failed": 0}
+    assert rag.add_documents([f])["files"] == {"added": 0, "updated": 1, "unchanged": 0, "failed": 0}
     rag._index = None
     assert stored(rag) == (["seed text", "version two"], 2)
 
@@ -214,7 +233,7 @@ def test_real_index_heals_legacy_duplicates(rag):
 
     assert stored(rag) == (["hello"], 1)  # healed on load
     assert saved_bytes(rag).count(b"hello") == 1
-    assert rag.add_documents([f])["unchanged"] == 1
+    assert rag.add_documents([f])["files"]["unchanged"] == 1
 
 
 def test_real_index_corrupt_pdf_keeps_previous_version(rag):
@@ -224,8 +243,118 @@ def test_real_index_corrupt_pdf_keeps_previous_version(rag):
     good = rag.assign_ids([rag.Document(text="good page", metadata={"file_path": str(f)})], f, rag.DATA_DIR)
     rag._index = rag.VectorStoreIndex.from_documents(good)
     f.write_bytes(b"corrupt re-upload")
-    assert rag.add_documents([f]) == {"added": 0, "updated": 0, "unchanged": 0, "failed": 1}
+    assert rag.add_documents([f])["files"] == {"added": 0, "updated": 0, "unchanged": 0, "failed": 1}
     assert stored(rag) == (["good page"], 1)
+
+
+SENTENCE = "The café’s limit is 42."
+
+
+def write_pdf(path, *pages):
+    """A PDF with one page per string; "" is a page with no text layer."""
+    pypdf = pytest.importorskip("pypdf")
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = pypdf.PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for text in pages:
+        page = writer.add_blank_page(300, 100)
+        if text:
+            stream = DecodedStreamObject()
+            stream.set_data(f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET".encode())
+            page[NameObject("/Contents")] = writer._add_object(stream)
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+            )
+    writer.write(path)
+
+
+def test_real_upload_same_sentence_in_four_encodings(rag):
+    paths = []
+    for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+        paths.append(rag.DATA_DIR / f"{encoding}.txt")
+        paths[-1].write_bytes(SENTENCE.encode(encoding))
+    result = rag.add_documents(paths)
+    assert result["files"] == {"added": 4, "updated": 0, "unchanged": 0, "failed": 0}
+    assert [d["name"] for d in result["details"] if d["reason"]] == ["cp1252.txt"]
+    assert stored(rag) == ([SENTENCE] * 4, 4)
+
+
+def test_real_upload_reports_files_without_usable_text(rag):
+    names = ("blank.txt", "binary.md", "scan.pdf", "broken.pdf", "ok.txt")
+    blank, binary, scan, broken, ok = paths = [rag.DATA_DIR / n for n in names]
+    blank.write_text(" \n")
+    binary.write_bytes(bytes(range(256)))
+    write_pdf(scan, "", "")
+    broken.write_bytes(b"not a pdf")
+    ok.write_text("fine")
+
+    result = rag.add_documents(paths)
+    assert result["files"] == {"added": 1, "updated": 0, "unchanged": 0, "failed": 4}
+    reasons = {d["name"]: d["reason"] for d in result["details"]}
+    assert "No text" in reasons["blank.txt"] and "OCR" not in reasons["blank.txt"]
+    assert "NUL" in reasons["binary.md"]
+    assert "OCR" in reasons["scan.pdf"]
+    assert "could not be parsed" in reasons["broken.pdf"]
+    assert reasons["ok.txt"] is None
+    assert str(rag.DATA_DIR) not in str(result)  # server paths are not for clients
+    assert stored(rag) == (["fine"], 1)
+
+
+def test_real_pdf_with_some_blank_pages_warns_and_indexes_the_rest(rag):
+    f = rag.DATA_DIR / "mixed.pdf"
+    write_pdf(f, "first page", "", "third page")
+    result = rag.add_documents([f])
+    assert result["files"]["added"] == 1
+    assert result["details"][0]["reason"] == "1 of 3 pages have no text and were skipped."
+    assert stored(rag) == (["first page", "third page"], 2)
+
+
+def test_real_emptied_file_is_gone_from_the_saved_index(rag):
+    build(rag, a="alpha secret", b="beta text")
+    (rag.DATA_DIR / "a.txt").write_text("")
+    assert stored(rag) == (["beta text"], 1)
+    assert b"alpha secret" not in saved_bytes(rag)
+
+
+def test_real_index_repairs_text_garbled_by_older_versions(rag, monkeypatch):
+    """The old code gave SimpleDirectoryReader's text a hash of the file's bytes."""
+    from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
+
+    files = {
+        "ok.txt": SENTENCE.encode(),
+        "wide.txt": SENTENCE.encode("utf-16"),
+        "windows.txt": SENTENCE.encode("cp1252"),
+        "blank.txt": b"\n",
+    }
+    old = []
+    for name, data in files.items():
+        f = rag.DATA_DIR / name
+        f.write_bytes(data)
+        docs = SimpleDirectoryReader(input_files=[str(f)]).load_data()
+        rag.assign_ids(docs, f, rag.DATA_DIR)
+        old += docs
+    assert [d.text == SENTENCE for d in old] == [True, False, False, False]
+    VectorStoreIndex.from_documents(old).storage_context.persist(str(rag.STORAGE_DIR))
+
+    inserted = []
+    insert = VectorStoreIndex.insert
+    monkeypatch.setattr(
+        VectorStoreIndex,
+        "insert",
+        lambda self, doc, **kw: (inserted.append(doc.metadata["file_name"]), insert(self, doc, **kw)),
+    )
+    assert stored(rag) == ([SENTENCE] * 3, 3)
+    assert sorted(inserted) == ["wide.txt", "windows.txt"]  # plain UTF-8 is not embedded again
+    rag._index = None
+    assert stored(rag) == ([SENTENCE] * 3, 3)
+    assert len(inserted) == 2
 
 
 def saved_bytes(rag):
