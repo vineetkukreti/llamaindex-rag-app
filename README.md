@@ -281,7 +281,7 @@ python -m evals.context_size --rescore answers.jsonl             # score saved a
 
 Answers are saved as they arrive. Repeating the command asks only what is missing, so a stopped run is not paid for twice.
 
-Caveats: with 15 questions, at least 6 answers must change, all in the same direction, to reach p < 0.05, so only a large effect can show. Term matching misses a wrong claim made next to the right one, so read the saved answers. Filler on unrelated topics is easier to ignore than passages that nearly answer the question, and it always comes after the evidence. Token counts are estimated as characters / 4.
+Caveats: with 15 questions, at least 6 answers must change, all in the same direction, to reach p < 0.05, so only a large effect can show. Term matching misses a wrong claim made next to the right one, and accepts an answer that merely copies out the passages (`gemma3:270m` does this), so read the saved answers. Filler on unrelated topics is easier to ignore than passages that nearly answer the question, and it always comes after the evidence. Token counts are estimated as characters / 4.
 
 One trap for local models: Ollama silently cuts the start off a prompt that exceeds its context window (4,096 tokens by default here), which drops the rules or the evidence and looks like a model failure. The harness sets the window (`--num-ctx`) and makes Ollama return an error instead.
 
