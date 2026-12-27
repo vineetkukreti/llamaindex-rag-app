@@ -65,7 +65,8 @@ class BM25Retriever:
         n = len(chunks)
         self.idf = {t: math.log(1 + (n - f + 0.5) / (f + 0.5)) for t, f in df.items()}
 
-    def retrieve(self, question: str, k: int) -> list[tuple[str, float]]:
+    def rank(self, question: str, k: int) -> list[tuple[int, float]]:
+        """The top ``k`` as (chunk position, score)."""
         q = tokenize(question)
         scored = []
         for i, d in enumerate(self.docs):
@@ -78,7 +79,10 @@ class BM25Retriever:
             scored.append((s, i))
         # stable tie-break on chunk index keeps runs deterministic
         scored.sort(key=lambda x: (-x[0], x[1]))
-        return [(self.chunks[i], s) for s, i in scored[:k]]
+        return [(i, s) for s, i in scored[:k]]
+
+    def retrieve(self, question: str, k: int) -> list[tuple[str, float]]:
+        return [(self.chunks[i], s) for i, s in self.rank(question, k)]
 
 
 def load_corpus(directory: Path) -> list[tuple[str, str]]:
