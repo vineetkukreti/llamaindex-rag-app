@@ -312,4 +312,7 @@ def query(question: str, top_k: int = 3) -> dict:
 
     # LlamaIndex answers "Empty Response" when there are no nodes to read.
     answer = str(response) if response.source_nodes else REFUSAL
-    return {"answer": answer, "sources": sources}
+    # Match the opening sentence only. A partial answer may end with a refusal.
+    answer = answer.strip() or REFUSAL
+    answered = not answer.startswith(REFUSAL)
+    return {"answer": answer, "answered": answered, "sources": sources}

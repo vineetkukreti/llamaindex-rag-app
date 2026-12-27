@@ -135,13 +135,14 @@ def rag(tmp_path, monkeypatch):
         def chat(self, messages, **kwargs):
             seen.append([(m.role.value, m.content) for m in messages])
             return core.base.llms.types.ChatResponse(
-                message=core.llms.ChatMessage(role="assistant", content=f"reply {len(seen)}")
+                message=core.llms.ChatMessage(role="assistant", content=rag.reply or f"reply {len(seen)}")
             )
 
     seen: list = []
     monkeypatch.setattr(core.Settings, "_llm", RecordingLLM(is_chat_model=True))
     monkeypatch.setattr(core.Settings, "_embed_model", core.MockEmbedding(embed_dim=8))
     monkeypatch.setattr(rag, "_index", core.VectorStoreIndex([]))
+    monkeypatch.setattr(rag, "reply", None, raising=False)
     rag.seen = seen
     return rag
 
@@ -174,8 +175,27 @@ def test_refine_calls_keep_the_grounding_rules(rag, monkeypatch):
         assert f"earlier excerpts: reply {i}\n" in messages[1][1]
 
 
+@pytest.mark.parametrize(
+    "reply, answered",
+    [
+        (REFUSAL, False),
+        (f"  {REFUSAL} Try asking about refunds.", False),
+        ("  ", False),
+        (f"Refunds take 30 days. As for exchanges, {REFUSAL}", True),
+    ],
+)
+def test_answer_status_with_retrieved_passages(rag, reply, answered):
+    rag.reply = reply
+    text = "Refunds take 30 days."
+    rag._index.insert(rag.Document(text=text))
+    result = rag.query("How long do refunds and exchanges take?")
+    assert result["answered"] is answered
+    assert result["answer"] == (reply.strip() or REFUSAL)
+    assert [source["text"] for source in result["sources"]] == [text]
+
+
 def test_empty_index_refuses_without_calling_the_llm(rag):
-    assert rag.query("Anything?") == {"answer": REFUSAL, "sources": []}
+    assert rag.query("Anything?") == {"answer": REFUSAL, "answered": False, "sources": []}
     assert rag.seen == []
 
 

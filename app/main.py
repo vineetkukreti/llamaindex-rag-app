@@ -56,6 +56,7 @@ class QueryRequest(BaseModel):
 
 class QueryResponse(BaseModel):
     answer: str
+    answered: bool
     sources: list[dict]
 
 
