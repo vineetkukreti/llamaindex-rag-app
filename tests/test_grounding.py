@@ -182,7 +182,9 @@ def test_empty_index_refuses_without_calling_the_llm(rag):
 def test_zero_similarity_score_is_kept(rag, monkeypatch):
     from types import SimpleNamespace as NS
 
-    nodes = [NS(text="a", score=s, metadata={}) for s in (0.0, 0.123456, None)]
+    from llama_index.core.schema import NodeWithScore, TextNode
+
+    nodes = [NodeWithScore(node=TextNode(text="a"), score=s) for s in (0.0, 0.123456, None)]
 
     class Response(NS):
         __str__ = lambda self: "ok"  # noqa: E731
