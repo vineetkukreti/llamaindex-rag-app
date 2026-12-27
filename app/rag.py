@@ -1,5 +1,7 @@
+import logging
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 from llama_index.core import (
     ChatPromptTemplate,
@@ -14,6 +16,7 @@ from llama_index.embeddings.openai import OpenAIEmbedding
 from llama_index.llms.openai import OpenAI
 
 from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
+from app.decode import UnreadableFileError, decode_text
 from app.ingest import (
     assign_ids,
     file_key,
@@ -30,7 +33,10 @@ Settings.embed_model = OpenAIEmbedding(
     model="text-embedding-3-small", api_key=OPENAI_API_KEY
 )
 
+logger = logging.getLogger(__name__)
+
 SOURCE_EXTS = {".pdf", ".txt", ".md"}
+TEXT_EXTS = {".txt", ".md"}
 
 QA_TEMPLATE = ChatPromptTemplate.from_messages(QA_MESSAGES)
 REFINE_TEMPLATE = ChatPromptTemplate.from_messages(REFINE_MESSAGES)
@@ -38,14 +44,54 @@ REFINE_TEMPLATE = ChatPromptTemplate.from_messages(REFINE_MESSAGES)
 _index: VectorStoreIndex | None = None
 
 
-def _load_file(path: Path) -> list[Document]:
-    return SimpleDirectoryReader(input_files=[str(path)]).load_data()
+class LoadedFile(NamedTuple):
+    documents: list[Document]  # none if the file could not be read
+    content: bytes  # identifies this version of the file
+    reason: str | None  # what went wrong or needs checking, safe for clients
+
+
+def _read_file(path: Path) -> LoadedFile:
+    content = path.read_bytes()
+    text = reason = None
+    if path.suffix.lower() in TEXT_EXTS:
+        try:
+            text, reason = decode_text(content)
+        except UnreadableFileError as exc:
+            return LoadedFile([], content, str(exc))
+        # Identify text files by their text. For plain UTF-8 that is the same
+        # hash as before, so nothing is embedded again. For other encodings it
+        # differs, which replaces the garbled text older versions indexed.
+        content = text.encode()
+
+    documents = SimpleDirectoryReader(input_files=[str(path)]).load_data()
+    if text is not None:
+        documents[0].set_content(text)  # the reader's own decoding is lossy
+
+    blank = sum(not doc.text.strip() for doc in documents)
+    if not documents:
+        reason = "The file could not be parsed. It may be damaged or password-protected."
+    elif blank == len(documents):
+        reason = "No text was found in the file."
+        if text is None:
+            reason += " If it is a scan, run text recognition (OCR) on it first."
+    elif blank:
+        reason = f"{blank} of {len(documents)} pages have no text and were skipped."
+    return LoadedFile(documents, content, reason)
+
+
+def _load_file(path: Path) -> LoadedFile:
+    loaded = _read_file(path)
+    if loaded.reason:
+        # Files put in the data directory by hand have no upload response.
+        logger.warning("%r: %s", path.name, loaded.reason)
+    return loaded
 
 
 def _build_index(paths: list[Path]) -> VectorStoreIndex:
-    documents = [
-        doc for path in paths for doc in assign_ids(_load_file(path), path, DATA_DIR)
-    ]
+    documents = []
+    for path in paths:
+        loaded = _load_file(path)
+        documents += assign_ids(loaded.documents, path, DATA_DIR, loaded.content)
     index = VectorStoreIndex.from_documents(documents)
     _persist(index)
     return index
@@ -62,6 +108,13 @@ def _load_saved() -> VectorStoreIndex | None:
     return load_index_from_storage(StorageContext.from_defaults(persist_dir=str(STORAGE_DIR)))
 
 
+def _sync(index: VectorStoreIndex, path: Path) -> tuple[str, str | None]:
+    """Index one file. Returns its status and the reason for any problem."""
+    loaded = _load_file(path)
+    status = sync_file(index, loaded.documents, path, DATA_DIR, loaded.content)
+    return status, loaded.reason
+
+
 def _reconcile(index: VectorStoreIndex, skip: Iterable[Path]) -> None:
     """Make a saved index match the files that are in the data directory now."""
     # Saved before anything is embedded: forgetting a deleted file must not
@@ -70,8 +123,8 @@ def _reconcile(index: VectorStoreIndex, skip: Iterable[Path]) -> None:
         _persist(index)
 
     paths = list_source_files(DATA_DIR, SOURCE_EXTS, skip)
-    results = {sync_file(index, _load_file(path), path, DATA_DIR) for path in paths}
-    if results & {"added", "updated"}:
+    results = {_sync(index, path)[0] for path in paths}
+    if results - {"unchanged"}:
         _persist(index)
 
 
@@ -100,12 +153,14 @@ def get_index(skip: Iterable[Path] = ()) -> VectorStoreIndex:
     return _index
 
 
-def add_documents(file_paths: list[Path]) -> dict[str, int]:
+def add_documents(file_paths: list[Path]) -> dict:
     """Index files idempotently.
 
     Re-adding an unchanged file is a no-op (no embedding calls), and a changed
-    file replaces its previous version. Returns the number of files that were
-    ``added``, ``updated``, ``unchanged`` and ``failed`` (could not be parsed).
+    file replaces its previous version. ``files`` in the result counts the
+    files that were ``added``, ``updated``, ``unchanged`` and ``failed`` (no
+    usable text). ``details`` has the name, status and reason for each file; a
+    reason on a file that did not fail is a warning.
     """
     paths = list(dict.fromkeys(file_paths))
     # Uploads are saved to DATA_DIR first, so a fresh build must skip them or
@@ -113,12 +168,16 @@ def add_documents(file_paths: list[Path]) -> dict[str, int]:
     index = get_index(skip=paths)
 
     counts = {"added": 0, "updated": 0, "unchanged": 0, "failed": 0}
+    details = []
     for path in paths:
-        counts[sync_file(index, _load_file(path), path, DATA_DIR)] += 1
+        status, reason = _sync(index, path)
+        counts[status] += 1
+        details.append({"name": path.name, "status": status, "reason": reason})
 
-    if counts["added"] or counts["updated"]:
+    # A failed file counts: if it was emptied, its old text has been removed.
+    if counts["unchanged"] < len(paths):
         _persist(index)
-    return counts
+    return {"files": counts, "details": details}
 
 
 def _files_by_name() -> dict[str, Path]:

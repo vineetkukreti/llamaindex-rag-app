@@ -5,7 +5,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 ## Features
 
 - Builds a `VectorStoreIndex` from files in `data/` and persists it to `storage/`
-- `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version
+- `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version. Files with no usable text are reported as failed, with a reason
 - `GET /documents` to list documents and `DELETE /documents/{name}` to remove one from disk and from the index
 - Files deleted, added or edited while the app was down are picked up the next time the index is loaded
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
@@ -24,6 +24,7 @@ app/
   main.py      # FastAPI routes
   rag.py       # Index build/load, add documents, query
   prompts.py   # Versioned grounding prompt
+  decode.py    # Text file decoding: UTF-8/16/32, Windows-1252, or a reason
   ingest.py    # Content-addressed IDs, idempotent file sync, removal
   config.py    # Env loading and paths
   security.py  # Content Security Policy for the UI
@@ -42,6 +43,7 @@ flowchart LR
   U[Upload / data/] --> I[Ingest: SimpleDirectoryReader]
   I --> D{Content hash<br/>already indexed?}
   D -- yes --> X[Skip]
+  I -- no usable text --> F[Failed, with reason]
   D -- "no: insert, then<br/>drop old version" --> C[Chunk into nodes]
   C --> E[Embed: text-embedding-3-small]
   E --> V[(VectorStoreIndex<br/>persisted to storage/)]
@@ -55,16 +57,45 @@ flowchart LR
 
 ### Idempotent ingestion
 
-Exact duplicates in the index take up top-k slots, and a stale copy of an edited file can still be retrieved and cited. `app/ingest.py` prevents both by giving each document the ID `<file>#<sha256 of file bytes>#<part>` and applying the difference between the IDs already indexed for that file and the IDs it should have:
+Exact duplicates in the index take up top-k slots, and a stale copy of an edited file can still be retrieved and cited. `app/ingest.py` prevents both by giving each document the ID `<file>#<sha256 of content>#<part>` (the content is the file's bytes for a PDF and the decoded text for `.txt` and `.md`) and applying the difference between the IDs already indexed for that file and the IDs it should have:
 
 - **Unchanged file:** nothing to do, and no embedding calls.
 - **Edited file:** the new version is inserted, then the old one is deleted. If embedding fails, the old version stays searchable and a retry finishes the job.
 - **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and any version already indexed is kept.
+- **File with no text** (blank, or a scanned PDF): reported as `failed`, and any version already indexed is removed, because its text is no longer in the file.
 - **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time the index is loaded.
 
-`POST /upload` returns per-file counts, e.g. `{"message": "Files: 1 added, 0 updated, 0 unchanged, 0 failed.", "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 0}}`.
+`POST /upload` returns the counts and an entry for each file:
+
+```json
+{
+  "message": "Files: 1 added, 0 updated, 0 unchanged, 1 failed.",
+  "files": {"added": 1, "updated": 0, "unchanged": 0, "failed": 1},
+  "details": [
+    {"name": "notes.txt", "status": "added", "reason": null},
+    {"name": "blank.txt", "status": "failed", "reason": "No text was found in the file."}
+  ]
+}
+```
 
 Files are identified by name, so the same content uploaded under two names is indexed twice, and near-duplicates are not detected (see the stress test below).
+
+### Files that cannot be read properly
+
+LlamaIndex decodes `.txt` and `.md` files as UTF-8 and silently drops bytes that do not fit. Such files, and files with no text at all, used to be reported as `added`. `app/decode.py` now decodes text files, and each problem comes back as a `reason` in the upload response, in the UI and in the server log:
+
+| File | Before | Now |
+|---|---|---|
+| Blank, or a PDF with no text layer | `added`, with an empty chunk | `failed` |
+| UTF-16 | `added`, with a NUL after most letters | `added`, read correctly |
+| Windows-1252 | `added`, "café" stored as "caf" | `added`, read correctly, with a warning to check it |
+| UTF-8 with damaged bytes | `added`, damage dropped silently | `added`, each damaged spot marked with U+FFFD (the replacement character), with a warning |
+| Binary data, or an unrecognised encoding | `added`, as garbage | `failed`, asks for UTF-8 |
+| PDF with some pages that have no text | `added`, with empty chunks | `added`, with a count of the pages skipped |
+
+Existing indexes are repaired the next time they are loaded: garbled files are embedded again and empty chunks are removed. Plain UTF-8 files and PDFs are not embedded again.
+
+Limits: Windows-1252 is a guess, so text in another Western encoding can come out with a few wrong characters. Very short non-UTF-8 files with many accents are refused. Text extracted from PDFs is checked only for being blank, not for being garbled. A binary file that an older version indexed is now reported as `failed`, but its old entry stays until you `DELETE` it.
 
 ### Deleted documents
 
@@ -237,9 +268,10 @@ make test      # python -m pytest -q -x
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
-- `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, and that an empty `data/` never wipes the index. The integration tests are skipped if `llama-index` is not installed.
+- `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
+- `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
-- `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
+- `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, upload problems are shown per file, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
 
 ## Setup
 
