@@ -1,4 +1,4 @@
-.PHONY: test bench judge calibrate neardup mitigations grounding
+.PHONY: test bench judge calibrate neardup mitigations grounding context
 test:
 	python -m pytest -q -x
 bench:
@@ -13,3 +13,5 @@ mitigations:
 	python -m evals.mitigations
 grounding:
 	python -m evals.grounding
+context:
+	python -m evals.context_size

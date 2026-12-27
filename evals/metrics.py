@@ -31,6 +31,32 @@ def recall_at_k(chunks: list[str], evidence: list[str], k: int) -> float:
     return sum(any(normalize(e) in c for c in top) for e in evidence) / len(evidence)
 
 
+def _plain(text: str) -> str:
+    """Lower case, with the spellings of a number or range made alike."""
+    text = re.sub(r"(?<=\d),(?=\d{3})", "", text.lower().replace("**", ""))
+    return normalize(re.sub(r"%|\bpercent\b|[-\u2010-\u2015]", " ", text))
+
+
+def answer_correct(answer: str, required: list[list[str]]) -> bool:
+    """True if ``answer`` has at least one term from every group in ``required``.
+
+    Whole terms only, with an optional plural "s", so "0.5" is not found in
+    "0.55". A term match cannot see a wrong claim made next to the right one.
+    """
+    if not required:
+        raise ValueError("no reference answer")
+    text = _plain(answer)
+    return all(any(re.search(rf"(?<![\w.]){re.escape(_plain(term))}s?(?!\w|\.\d)", text) for term in group)
+               for group in required)
+
+
+def mcnemar_p(fixed: int, broke: int) -> float:
+    """Exact two-sided McNemar test on the questions whose result changed."""
+    n = fixed + broke
+    tail = sum(math.comb(n, i) for i in range(min(fixed, broke) + 1)) / 2**n
+    return min(1.0, 2 * tail)
+
+
 def reciprocal_rank(flags: list[bool]) -> float:
     for i, rel in enumerate(flags, start=1):
         if rel:

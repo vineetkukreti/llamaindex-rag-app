@@ -154,13 +154,20 @@ def table(model: str, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def ollama_complete(model: str, max_tokens: int = 2048) -> Callable[[Messages], str]:
+def ollama_complete(model: str, max_tokens: int = 2048, num_ctx: int | None = None) -> Callable[[Messages], str]:
+    """``num_ctx`` is the context window in tokens (default: the server's, often 4096).
+
+    Ollama silently cuts the start off a longer prompt, which here would drop the
+    rules or the evidence. ``truncate: False`` makes it return an error instead.
+    """
     host = os.getenv("OLLAMA_HOST", "127.0.0.1:11434")
     url = (host if "://" in host else f"http://{host}").rstrip("/") + "/api/chat"
 
     def complete(messages: Messages) -> str:
-        body = {"model": model, "stream": False, "think": False,
-                "options": {"temperature": 0, "seed": 0, "num_predict": max_tokens},
+        options = {"temperature": 0, "seed": 0, "num_predict": max_tokens}
+        if num_ctx:
+            options["num_ctx"] = num_ctx
+        body = {"model": model, "stream": False, "think": False, "truncate": False, "options": options,
                 "messages": [{"role": r, "content": t} for r, t in messages]}
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=600) as resp:
