@@ -11,6 +11,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
 - Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
 - `GET /health` health check
+- Slow requests do not hold up others: questions can be asked while files are being indexed (see [Concurrency](#concurrency))
 - Simple HTML UI served at `/`. Text from uploaded documents is shown as text, never as HTML
 
 ## Tech stack
@@ -26,6 +27,7 @@ app/
   prompts.py   # Versioned grounding prompt
   decode.py    # Text file decoding: UTF-8/16/32, Windows-1252, or a reason
   ingest.py    # Content-addressed IDs, idempotent file sync, removal
+  locks.py     # Which steps may overlap when requests share the index
   config.py    # Env loading and paths
   security.py  # Content Security Policy for the UI
   static/      # index.html and app.js UI
@@ -256,6 +258,27 @@ python -m evals.grounding --openai gpt-4o-mini --out answers.jsonl  # paid, need
 
 Caveats: refusals are detected by a phrase heuristic on the first sentence, so read `answers.jsonl` before trusting a small difference. Answers are not scored for correctness. Local results vary slightly between runs even at temperature 0: across four runs, with differing token limits and concurrency, the grounded prompt refused 4–5 withheld and 6–8 answerable questions.
 
+## Concurrency
+
+Answering a question or embedding a file means waiting for OpenAI. The routes that do this run in worker threads, and `app/locks.py` defines what may overlap:
+
+| While this is running | Queries | Uploads and deletes | `/health` |
+|---|---|---|---|
+| An answer is being written | run | run | answers |
+| A file is being embedded | run, on the old version | wait | answers |
+| The index is loading for the first time | wait | wait | answers |
+
+A changed file is embedded first and swapped in afterwards in one step, so a query sees all of the old version or all of the new one. If embedding fails, that file's old version stays.
+
+Measured on one laptop with a real server, mock embeddings and a fake model that takes 2 seconds per answer (one run each, `/health` called 0.3 s after the queries):
+
+| Queries at once | `/health` before | `/health` after | All answered before | All answered after |
+|---|---|---|---|---|
+| 1 | 1.7 s | 1 ms | 2.0 s | 2.1 s |
+| 5 | 3.7 s | 2 ms | 10.1 s | 2.0 s |
+
+Limits: the locks cover one process, so run a single server worker per `storage/` directory. Requests share FastAPI's pool of worker threads (40 by default). When all are busy, further requests wait, except `/health`.
+
 ## Tests
 
 ```bash
@@ -271,6 +294,7 @@ make test      # python -m pytest -q -x
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
 - `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
+- `tests/test_concurrency.py`: `/health` answers while each slow route is held open, queries use the old version of a file until the new one is embedded, simultaneous first queries build the index once, and searches running during updates never see half of a change. Threads are held with events, not sleeps. Skipped if `fastapi` or `llama-index` is not installed.
 - `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, upload problems are shown per file, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
 
 ## Setup

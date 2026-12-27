@@ -6,12 +6,16 @@ from typing import NamedTuple
 from llama_index.core import (
     ChatPromptTemplate,
     Document,
+    QueryBundle,
     Settings,
     SimpleDirectoryReader,
     StorageContext,
     VectorStoreIndex,
     load_index_from_storage,
 )
+from llama_index.core.indices.utils import embed_nodes
+from llama_index.core.ingestion import run_transformations
+from llama_index.core.schema import BaseNode
 from llama_index.embeddings.openai import OpenAIEmbedding
 from llama_index.llms.openai import OpenAI
 
@@ -24,8 +28,10 @@ from app.ingest import (
     list_source_files,
     remove_key,
     remove_missing,
+    replace_documents,
     sync_file,
 )
+from app.locks import search_lock, write_lock
 from app.prompts import QA_MESSAGES, REFINE_MESSAGES, REFUSAL
 
 Settings.llm = OpenAI(model="gpt-4o-mini", api_key=OPENAI_API_KEY)
@@ -108,10 +114,40 @@ def _load_saved() -> VectorStoreIndex | None:
     return load_index_from_storage(StorageContext.from_defaults(persist_dir=str(STORAGE_DIR)))
 
 
+class _Prepared:
+    """The index as ``replace_documents`` sees it, with embeddings already made."""
+
+    def __init__(self, index: VectorStoreIndex, nodes: dict[str, list[BaseNode]]):
+        self._index = index
+        self._nodes = nodes
+        self.delete_ref_doc = index.delete_ref_doc
+
+    def insert(self, doc: Document) -> None:
+        # What VectorStoreIndex.insert does after splitting and embedding.
+        self._index.insert_nodes(self._nodes[doc.id_])
+        self._index.docstore.set_document_hash(doc.id_, doc.hash)
+
+
+def _replace(index: VectorStoreIndex, new: list[Document], stale: Iterable[str]) -> None:
+    """``replace_documents`` in one step, as seen by searches in other threads.
+
+    The slow part, embedding, comes first and leaves the index alone. So queries
+    keep running on the old version, and if it fails nothing has changed.
+    """
+    nodes = {doc.id_: run_transformations([doc], Settings.transformations) for doc in new}
+    flat = [node for group in nodes.values() for node in group]
+    if flat:
+        vectors = embed_nodes(flat, Settings.embed_model)
+        for node in flat:
+            node.embedding = vectors[node.node_id]
+    with search_lock:
+        replace_documents(_Prepared(index, nodes), new, stale)
+
+
 def _sync(index: VectorStoreIndex, path: Path) -> tuple[str, str | None]:
     """Index one file. Returns its status and the reason for any problem."""
     loaded = _load_file(path)
-    status = sync_file(index, loaded.documents, path, DATA_DIR, loaded.content)
+    status = sync_file(index, loaded.documents, path, DATA_DIR, loaded.content, _replace)
     return status, loaded.reason
 
 
@@ -139,18 +175,30 @@ def get_index(skip: Iterable[Path] = ()) -> VectorStoreIndex:
     index them itself.
     """
     global _index
-    if _index is not None:
+    if _index is not None:  # no lock: queries must not wait for an upload
         return _index
 
-    if (saved := _load_saved()) is not None:
-        _reconcile(saved, skip)
-        _index = saved  # only once in sync, so a failure is retried
-    elif paths := list_source_files(DATA_DIR, SOURCE_EXTS, skip):
-        _index = _build_index(paths)
-    else:
-        _index = VectorStoreIndex([])
+    with write_lock:
+        if _index is not None:  # another thread loaded it while this one waited
+            return _index
 
-    return _index
+        if (saved := _load_saved()) is not None:
+            _reconcile(saved, skip)
+            _index = saved  # only once in sync, so a failure is retried
+        elif paths := list_source_files(DATA_DIR, SOURCE_EXTS, skip):
+            _index = _build_index(paths)
+        else:
+            _index = VectorStoreIndex([])
+
+        return _index
+
+
+def _loaded_or_saved() -> VectorStoreIndex | None:
+    """The index without syncing it. Waits for a load or save in progress."""
+    if _index is not None:
+        return _index
+    with write_lock:  # or this could read half-written files
+        return _index if _index is not None else _load_saved()
 
 
 def add_documents(file_paths: list[Path]) -> dict:
@@ -163,20 +211,20 @@ def add_documents(file_paths: list[Path]) -> dict:
     reason on a file that did not fail is a warning.
     """
     paths = list(dict.fromkeys(file_paths))
-    # Uploads are saved to DATA_DIR first, so a fresh build must skip them or
-    # they would be reported as unchanged.
-    index = get_index(skip=paths)
-
     counts = {"added": 0, "updated": 0, "unchanged": 0, "failed": 0}
     details = []
-    for path in paths:
-        status, reason = _sync(index, path)
-        counts[status] += 1
-        details.append({"name": path.name, "status": status, "reason": reason})
+    with write_lock:
+        # Uploads are saved to DATA_DIR first, so a fresh build must skip them
+        # or they would be reported as unchanged.
+        index = get_index(skip=paths)
+        for path in paths:
+            status, reason = _sync(index, path)
+            counts[status] += 1
+            details.append({"name": path.name, "status": status, "reason": reason})
 
-    # A failed file counts: if it was emptied, its old text has been removed.
-    if counts["unchanged"] < len(paths):
-        _persist(index)
+        # A failed file counts: if it was emptied, its old text has been removed.
+        if counts["unchanged"] < len(paths):
+            _persist(index)
     return {"files": counts, "details": details}
 
 
@@ -193,8 +241,9 @@ def list_documents() -> list[dict]:
     Reads the index without syncing it, so it makes no embedding calls and also
     works when ``get_index`` refuses to load.
     """
-    index = _index if _index is not None else _load_saved()
-    indexed = set(ids_by_key(index, DATA_DIR)) if index is not None else set()
+    index = _loaded_or_saved()
+    with search_lock:
+        indexed = set(ids_by_key(index, DATA_DIR)) if index is not None else set()
     files = _files_by_name()
     documents = {name: file_key(path, DATA_DIR) in indexed for name, path in files.items()}
     # Indexed, but deleted by hand since the app started. Absolute keys are
@@ -216,16 +265,18 @@ def delete_document(name: str) -> bool:
     it cannot reach other files. Makes no embedding calls. Returns False if the
     document is unknown.
     """
-    index = _index if _index is not None else _load_saved()
-    path = _files_by_name().get(name)
-    key = file_key(path, DATA_DIR) if path else name
+    with write_lock:
+        index = _loaded_or_saved()
+        path = _files_by_name().get(name)
+        key = file_key(path, DATA_DIR) if path else name
 
-    # File first: if the index update then fails, the next start finishes it.
-    if path:
-        path.unlink()
-    removed = index is not None and remove_key(index, key, DATA_DIR)
-    if removed:
-        _persist(index)
+        # File first: if the index update then fails, the next start finishes it.
+        if path:
+            path.unlink()
+        with search_lock:
+            removed = index is not None and remove_key(index, key, DATA_DIR)
+        if removed:
+            _persist(index)
     return path is not None or removed
 
 
@@ -235,12 +286,19 @@ def query(question: str, top_k: int = 3) -> dict:
     The answer is ``REFUSAL`` when nothing was retrieved (e.g. an empty index).
     """
     index = get_index()
-    query_engine = index.as_query_engine(
-        similarity_top_k=top_k,
-        text_qa_template=QA_TEMPLATE,
-        refine_template=REFINE_TEMPLATE,
-    )
-    response = query_engine.query(question)
+    # The two slow steps, embedding the question and writing the answer, are
+    # outside the lock, so they can overlap with other queries and uploads.
+    bundle = QueryBundle(question)
+    bundle.embedding = Settings.embed_model.get_agg_embedding_from_queries(bundle.embedding_strs)
+    with search_lock:
+        # Creating the engine reads the index too: it lists the node IDs.
+        query_engine = index.as_query_engine(
+            similarity_top_k=top_k,
+            text_qa_template=QA_TEMPLATE,
+            refine_template=REFINE_TEMPLATE,
+        )
+        nodes = query_engine.retrieve(bundle)
+    response = query_engine.synthesize(bundle, nodes)
 
     sources = []
     for node in response.source_nodes:
