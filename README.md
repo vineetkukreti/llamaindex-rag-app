@@ -314,6 +314,18 @@ uvicorn app.main:app --reload --port 8000
 
 Open http://localhost:8000 (API docs at `/docs`).
 
+### Local access
+
+`run.sh` listens on 127.0.0.1. The API accepts only `localhost` and `127.0.0.1`
+as hostnames (other hosts return 400). Open the UI and API on the same
+scheme, host and port. Before reading an upload, processing a query or deleting
+a document, the server returns 403 if a supplied `Origin` differs or
+`Sec-Fetch-Site` indicates a different origin, even on another localhost port.
+
+**There is no authentication.** Anyone who can reach the server directly
+can still read, replace or delete documents and trigger paid queries.
+Clients such as curl can omit both browser headers. Keep the server private.
+
 ## Configuration
 
 | Variable | Purpose |

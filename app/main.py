@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import DATA_DIR
 from app.ingest import DataDirEmptyError
@@ -19,6 +20,25 @@ app = FastAPI(title="RAG API", description="RAG application powered by LlamaInde
 STATIC_DIR = Path(__file__).parent / "static"
 ALLOWED_EXTS = {".pdf", ".txt", ".md"}
 MAX_TOP_K = 20
+
+
+@app.middleware("http")
+async def check_browser_origin(request: Request, call_next):
+    # Run before multipart parsing. A same-site page on another port is
+    # still a different origin. CLI clients may omit both browser headers.
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        expected = f"{request.url.scheme}://{request.url.netloc}".lower()
+        origins = request.headers.getlist("origin")
+        sites = request.headers.getlist("sec-fetch-site")
+        if any(origin.lower() != expected for origin in origins) or any(
+            site not in {"same-origin", "none"} for site in sites
+        ):
+            return JSONResponse(status_code=403, content={"detail": "Cross-origin request denied"})
+    return await call_next(request)
+
+
+# Registered last so Host is validated before it is used to check Origin.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
 @app.exception_handler(DataDirEmptyError)
