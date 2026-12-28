@@ -55,7 +55,7 @@ def client(tmp_path, monkeypatch):
     import app.main as main
 
     monkeypatch.setattr(main, "DATA_DIR", tmp_path)
-    c = TestClient(main.app)
+    c = TestClient(main.app, base_url="http://localhost:8000")
     c.calls = calls
     c.data_dir = tmp_path
     return c
@@ -151,3 +151,41 @@ def test_list_and_delete_documents(client):
     assert client.delete(f"/documents/{name}").json()["name"] == name
     assert client.delete("/documents/missing.txt").status_code == 404
     assert client.calls["delete"] == [name, "missing.txt"]
+
+
+@pytest.mark.parametrize("headers, status", [
+    ({"Host": "other.example"}, 400),
+    ({"Origin": "https://other.example"}, 403),
+    ({"Origin": "null"}, 403),
+    ({"Origin": "http://localhost:9000"}, 403),
+    ({"Origin": "https://localhost:8000"}, 403),
+    ({"Sec-Fetch-Site": "same-site"}, 403),
+    ({"Sec-Fetch-Site": "cross-site", "Origin": "http://localhost:8000"}, 403),
+])
+def test_rejected_upload_preserves_existing_file(client, headers, status):
+    existing = client.data_dir / "a.txt"
+    existing.write_bytes(b"original")
+    response = client.post("/upload", headers=headers, files={"files": ("a.txt", b"new")})
+    assert response.status_code == status
+    assert existing.read_bytes() == b"original"
+    assert not client.calls["get_index"]
+    assert not client.calls["add"]
+
+
+def test_browser_checks_precede_validation_and_protect_other_routes(client):
+    headers = {"Sec-Fetch-Site": "cross-site"}
+    assert client.post("/upload", headers=headers).status_code == 403
+    assert client.delete("/documents/sub/a.txt", headers=headers).status_code == 403
+    assert client.post("/query", json={"question": "q"}, headers=headers).status_code == 403
+    assert not client.calls["delete"]
+    assert not client.calls["query"]
+    assert client.get("/health", headers={"Host": "other.example"}).status_code == 400
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_same_origin_browser_upload(client, host):
+    origin = f"http://{host}:8000"
+    headers = {"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+    response = client.post(f"{origin}/upload", headers=headers, files={"files": ("a.txt", b"x")})
+    assert response.status_code == 200
+    assert client.calls["add"] == [[client.data_dir / "a.txt"]]
