@@ -5,7 +5,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 ## Features
 
 - Builds a `VectorStoreIndex` from files in `data/` and persists it to `storage/`
-- `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version. Files with no usable text are reported as failed, with a reason
+- `POST /upload` to add files to the index. Uploads are idempotent: an unchanged file is skipped, and an edited file replaces its old version. Files with no usable text are reported as failed, with a reason. If a request fails, no document changes (see [Failed uploads](#failed-uploads))
 - `GET /documents` to list documents and `DELETE /documents/{name}` to remove one from disk and from the index
 - Files deleted, added or edited while the app was down are picked up the next time the index is loaded
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
@@ -63,7 +63,7 @@ Exact duplicates in the index take up top-k slots, and a stale copy of an edited
 
 - **Unchanged file:** nothing to do, and no embedding calls.
 - **Edited file:** the new version is inserted, then the old one is deleted. If embedding fails, the old version stays searchable and a retry finishes the job.
-- **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and any version already indexed is kept.
+- **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and not saved. Any earlier version is kept, both the file and its index entries.
 - **File with no text** (blank, or a scanned PDF): reported as `failed`, and any version already indexed is removed, because its text is no longer in the file.
 - **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time the index is loaded.
 
@@ -98,6 +98,25 @@ LlamaIndex decodes `.txt` and `.md` files as UTF-8 and silently drops bytes that
 Existing indexes are repaired the next time they are loaded: garbled files are embedded again and empty chunks are removed. Plain UTF-8 files and PDFs are not embedded again.
 
 Limits: Windows-1252 is a guess, so text in another Western encoding can come out with a few wrong characters. Very short non-UTF-8 files with many accents are refused. Text extracted from PDFs is checked only for being blank, not for being garbled. A binary file that an older version indexed is now reported as `failed`, but its old entry stays until you `DELETE` it.
+
+### Failed uploads
+
+Uploads used to be written straight over the old file and indexed afterwards. If the embedding service was down, `data/` held the new text while answers still came from the old one, and `/documents` showed nothing wrong. Now an upload changes both or neither:
+
+1. The new files are written to a hidden folder, `data/.rag-upload/`.
+2. All of them are parsed and embedded. Queries keep using the old versions.
+3. The files are moved into place, and the index is updated and saved. If any of this fails, the old files are put back and the saved index is loaded again.
+
+| What fails | Response | Documents |
+|---|---|---|
+| Embedding | 503, naming the file | unchanged |
+| Writing, moving or saving, e.g. a full disk | 503 | unchanged |
+| One file cannot be read | 200, that file is `failed` | its earlier version is kept, the other files are updated |
+| Two files in one request share a name, ignoring case | 400 | unchanged |
+
+After a 503, send the same request again. The whole batch is embedded again, because nothing from the failed attempt is kept.
+
+Limits: if the server crashes during step 3, the next start indexes whatever is in `data/`, which may be only part of the batch. A crash in the instant when the saved index files are renamed could leave them inconsistent; delete `storage/` to rebuild. Copies left in `data/.rag-upload/` by a crash are never indexed, and are removed by the next upload or `DELETE`. Uploading a name that already exists replaces that document without asking.
 
 ### Deleted documents
 
@@ -297,7 +316,7 @@ Answering a question or embedding a file means waiting for OpenAI. The routes th
 | A file is being embedded | run, on the old version | wait | answers |
 | The index is loading for the first time | wait | wait | answers |
 
-A changed file is embedded first and swapped in afterwards in one step, so a query sees all of the old version or all of the new one. If embedding fails, that file's old version stays.
+A changed file is embedded first and swapped in afterwards in one step, so a query sees all of the old version or all of the new one. If embedding fails, the old version stays.
 
 Measured on one laptop with a real server, mock embeddings and a fake model that takes 2 seconds per answer (one run each, `/health` called 0.3 s after the queries):
 
@@ -324,6 +343,7 @@ make test      # python -m pytest -q -x
 - `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
 - `tests/test_concurrency.py`: `/health` answers while each slow route is held open, queries use the old version of a file until the new one is embedded, simultaneous first queries build the index once, and searches running during updates never see half of a change. Threads are held with events, not sleeps. Skipped if `fastapi` or `llama-index` is not installed.
+- `tests/test_upload_atomic.py`: the real routes and LlamaIndex with mock models, breaking one step at a time (writing the upload, embedding, moving the second file, saving the index). Each time the files, saved index and answers must be as before, and a retry must work. Skipped if `fastapi` or `llama-index` is not installed.
 - `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, upload problems are shown per file, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
 
 ## Setup

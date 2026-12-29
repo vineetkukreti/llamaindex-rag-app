@@ -6,6 +6,7 @@ No OpenAI calls are made: ``app.rag`` is replaced by a stub module before
 
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -22,8 +23,10 @@ def client(tmp_path, monkeypatch):
     calls = {"add": [], "query": [], "get_index": 0, "delete": []}
     stub = types.ModuleType("app.rag")
 
-    def add_documents(paths):
+    def add_documents(paths, staging):
         calls["add"].append(list(paths))
+        for path in paths:
+            (staging / path.name).replace(path)
         return {
             "files": {"added": len(paths), "updated": 0, "unchanged": 0, "failed": 0},
             "details": [{"name": p.name, "status": "added", "reason": None} for p in paths],
@@ -132,6 +135,16 @@ def test_upload_rejects_bad_extension_without_partial_writes(client):
         ],
     )
     assert r.status_code == 400
+    assert list(client.data_dir.iterdir()) == []
+    assert client.calls["add"] == []
+
+
+@pytest.mark.parametrize("second", ["r.txt", "R.TXT", "sub/r.txt"])
+def test_upload_rejects_two_files_with_the_same_name(client, second):
+    files = [("files", ("r.txt", b"one")), ("files", (second, b"two"))]
+    r = client.post("/upload", files=files)
+    assert r.status_code == 400
+    assert Path(second).name in r.json()["detail"]
     assert list(client.data_dir.iterdir()) == []
     assert client.calls["add"] == []
 

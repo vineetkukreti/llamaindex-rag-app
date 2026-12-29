@@ -30,4 +30,6 @@ Thumbs.db
 storage/
 # Personal documents (PII)
 data/*.pdf
+# Uploads in progress
+data/.rag-upload/
 CLAUDE.md
