@@ -1,8 +1,9 @@
 import pytest
 
+from evals import run_judge
 from evals.judge import JUDGE_PROMPT, LexicalJudge, LLMJudge, agreement_report, cohen_kappa, confusion
 from evals.run_bench import load_golden
-from evals.run_judge import HERE, main
+from evals.run_judge import HERE, _label, kind_report, main
 
 LABELS = load_golden(HERE / "judge_labels.jsonl")
 
@@ -96,3 +97,73 @@ def test_lexical_baseline_regression_floor():
 def test_run_judge_offline_table(capsys):
     out = main([])
     assert "lexical@0.8" in out and "llm" not in out
+
+
+HARD = load_golden(HERE / "judge_hard.jsonl")
+FAITHFUL_KINDS = {"copied", "reworded", "table lookup"}
+UNFAITHFUL_KINDS = {"wrong detail", "contradiction", "half-supported"}
+
+
+def test_every_label_has_a_kind_that_matches_it():
+    for i in LABELS + HARD:
+        assert i["kind"] in (FAITHFUL_KINDS if _label(i) else UNFAITHFUL_KINDS), i["id"]
+
+
+def test_hard_set_pairs_two_answers_per_corpus_passage():
+    corpus = " ".join(" ".join(p.read_text().split()) for p in sorted((HERE / "corpus").iterdir()))
+    assert len(HARD) == len({i["id"] for i in HARD}) == 20
+    for good, bad in zip(HARD[::2], HARD[1::2]):
+        assert good["context"] == bad["context"]
+        assert " ".join(good["context"].split()) in corpus
+        assert (good["kind"], bad["kind"]) == ("reworded", "half-supported")
+
+
+def test_drafted_labels_are_not_presented_as_human():
+    assert all("human_faithful" not in i and "AI" in i["labelled_by"] for i in HARD)
+    with pytest.raises(KeyError):  # so they cannot end up in kappa or the calibration
+        agreement_report(HARD, LexicalJudge())
+
+
+def test_kind_report_exposes_a_judge_that_passes_everything():
+    class Yes:
+        def judge(self, answer, context):
+            return True
+
+    items = [
+        {"answer": "a", "context": "c", "human_faithful": False, "kind": "contradiction"},
+        {"answer": "b", "context": "c", "human_faithful": True, "kind": "copied"},
+        {"answer": "d", "context": "c", "faithful": True, "kind": "copied"},
+        {"answer": "e", "context": "c", "human_faithful": True},
+    ]
+    r = kind_report(items, Yes())
+    assert r == {(True, "copied"): (2, 2), (True, "unspecified"): (1, 1), (False, "contradiction"): (0, 1)}
+    assert list(r)[-1] == (False, "contradiction")
+
+
+def test_kind_counts_add_up_to_the_overall_accuracy():
+    for t in (0.6, 0.8, 1.0):
+        by_kind = kind_report(LABELS, LexicalJudge(t)).values()
+        r = agreement_report(LABELS, LexicalJudge(t))
+        assert sum(n for _, n in by_kind) == 30
+        assert sum(right for right, _ in by_kind) == r["tp"] + r["tn"]
+
+
+def test_lexical_judge_fails_every_reworded_answer():
+    """Frozen numbers reported in the README; change both together."""
+    judge = LexicalJudge(0.8)
+    assert kind_report(LABELS, judge)[True, "copied"] == (11, 14)
+    assert kind_report(HARD, judge) == {(True, "reworded"): (0, 10), (False, "half-supported"): (9, 10)}
+
+
+def test_ollama_judge_is_called_once_per_answer(monkeypatch):
+    prompts = []
+
+    def fake(model):
+        assert model == "tiny"
+        return lambda messages: prompts.append(messages) or "FAITHFUL"
+
+    monkeypatch.setattr(run_judge, "ollama_complete", fake)
+    out = main(["--ollama", "tiny"])
+    assert len(prompts) == 50  # the main set appears in two tables but is judged once
+    assert "| tiny | 30 | 0.600 | 0.000 | 0 | 12 | 0 |" in out
+    assert "| hard | unfaithful | half-supported | 4/10 | 9/10 | 10/10 | 0/10 |" in out
