@@ -218,6 +218,24 @@ python -m evals.run_judge --llm            # gpt-4o-mini: 50 paid calls, needs O
 
 Caveats: **the hard labels were drafted by an AI and no person has reviewed them.** They were committed before any judge scored the answers, are reported only as counts, and are kept out of kappa and the calibration below. The groups are tiny. translategemma is a translation model, used because it was already installed, and a second run gave the same number of errors on each set. The table says nothing about `gpt-4o-mini`, which has not been measured. A third local model, qwen3-vl:2b, returned an empty reply instead of a verdict, so it has no result.
 
+### Does claimed authorship change a verdict?
+
+Keep author and system names out of ordinary grading prompts. To test sensitivity
+to that information, run `python -m evals.attribution --llm` (150 paid
+gpt-4o-mini calls with `OPENAI_API_KEY`). For each of the 30 labelled answers,
+the judge first sees the usual prompt. Four more calls follow in seeded random
+order. One repeats the prompt unchanged. The others each insert a single line
+immediately above the answer, claiming it came from our own system, a competitor
+or a human expert. The context and original answer stay identical.
+
+The report lists changed verdicts by ID and direction so opposing flips remain
+visible. Compare each author's flip count with the unchanged repeat to gauge
+run-to-run variation. A single run on 30 examples cannot establish bias.
+
+`python -m evals.attribution` runs the offline control. The lexical judge
+never receives the author line and changed **0/30** verdicts in each of the
+four comparisons, as expected. The paid judge has yet to be measured.
+
 ### Correcting a pass rate for the judge's mistakes
 
 "The judge passed 65% of answers" does not mean 65% are faithful. `evals/calibrate.py` uses the hand labels to measure how often a judge passes faithful answers (TPR) and unfaithful ones (FPR), then corrects the raw rate: p = (raw − FPR) / (TPR − FPR) (Rogan & Gladen, 1978; applied to LLM judges by Rizzuto et al., https://arxiv.org/abs/2612.25066). The interval includes the uncertainty in TPR and FPR as well as the sampling noise.
