@@ -31,7 +31,7 @@ def client(tmp_path, monkeypatch):
 
     def query(question, top_k=3):
         calls["query"].append((question, top_k))
-        return {"answer": "stub answer", "sources": [{"text": "t", "score": 0.9, "metadata": {}}]}
+        return {"answer": "stub answer", "answered": True, "sources": [{"text": "t", "score": 0.9, "metadata": {}}]}
 
     def get_index():
         calls["get_index"] += 1
@@ -81,6 +81,7 @@ def test_query_returns_answer_and_sources(client):
     r = client.post("/query", json={"question": "What is RAG?", "top_k": 5})
     assert r.status_code == 200
     assert r.json()["answer"] == "stub answer"
+    assert r.json()["answered"] is True
     assert client.calls["query"] == [("What is RAG?", 5)]
 
 

@@ -38,6 +38,7 @@ const report = () => setTimeout(() => fetch('/report', {
   method: 'POST',
   body: JSON.stringify({
     sources: [...document.querySelectorAll('.source-item')].map(e => e.textContent),
+    expanded: document.querySelector('.sources')?.open,
     summary: document.querySelector('.sources summary')?.textContent,
     messages: [...document.querySelectorAll('.msg')].map(e => [e.className, e.textContent]),
     images: document.querySelectorAll('img').length,
@@ -71,7 +72,7 @@ UPLOADED = {
 INJECT = REPORT + f"document.body.insertAdjacentHTML('beforeend', {json.dumps(PAYLOAD)}); report();"
 
 
-def run_page(tmp_path, driver: str, headers: dict) -> dict:
+def run_page(tmp_path, driver: str, headers: dict, *, answered=True) -> dict:
     """Load the chat page, run ``driver`` in it, and return its report."""
     requests: list[str] = []
     result: dict = {}
@@ -109,7 +110,7 @@ def run_page(tmp_path, driver: str, headers: dict) -> dict:
             elif self.path == "/upload":
                 self.reply(json.dumps(UPLOADED).encode(), "application/json")
             else:
-                answer = {"answer": "stub", "sources": [SOURCE]}
+                answer = {"answer": "stub", "answered": answered, "sources": [SOURCE]}
                 self.reply(json.dumps(answer).encode(), "application/json")
 
         def log_message(self, *args):
@@ -152,6 +153,14 @@ def test_hostile_source_is_shown_as_text(tmp_path, headers):
     assert page["images"] == 0
     assert page["summary"] == "Sources (1)"
     assert page["sources"] == [f"{PAYLOAD}.txt — score: 0.5{SOURCE['text']}"]
+
+
+@needs_chrome
+def test_refusal_keeps_search_results_collapsed(tmp_path):
+    page = run_page(tmp_path, ASK, UI_HEADERS, answered=False)
+    assert page["summary"] == "Searched, but no answer found (1)"
+    assert page["expanded"] is False
+    assert len(page["sources"]) == 1
 
 
 @needs_chrome

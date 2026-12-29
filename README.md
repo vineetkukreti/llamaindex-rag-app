@@ -14,6 +14,12 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - Slow requests do not hold up others: questions can be asked while files are being indexed (see [Concurrency](#concurrency))
 - Simple HTML UI served at `/`. Text from uploaded documents is shown as text, never as HTML
 
+### Interpreting query results
+
+`POST /query` returns `answer`, `answered` and `sources`. When retrieval finds nothing, the reply is blank, or the reply starts with the fixed sentence “I don't know based on the provided documents.”, `answered` is false. The UI keeps any retrieved passages collapsed under “Searched, but no answer found”. An empty index returns an empty list.
+
+Partial answers that give a fact first keep their sources. The flag checks wording only. It can miss paraphrased refusals, and a true value does not verify that the passages support the answer.
+
 ## Tech stack
 
 Python, FastAPI, LlamaIndex, OpenAI (`gpt-4o-mini` LLM, `text-embedding-3-small` embeddings), python-dotenv.

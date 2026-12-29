@@ -35,12 +35,14 @@ function removeTyping() {
 
 // File names and passages come from uploaded documents, so they are untrusted:
 // build nodes and set text, never innerHTML.
-function renderSources(sources) {
+function renderSources(sources, answered) {
   const details = document.createElement('details');
   details.className = 'sources';
 
   const summary = document.createElement('summary');
-  summary.textContent = `Sources (${sources.length})`;
+  summary.textContent = answered
+    ? `Sources (${sources.length})`
+    : `Searched, but no answer found (${sources.length})`;
   details.appendChild(summary);
 
   for (const s of sources) {
@@ -107,7 +109,7 @@ async function askQuestion() {
       const botDiv = addMsg(data.answer, 'bot');
 
       if (data.sources && data.sources.length) {
-        botDiv.appendChild(renderSources(data.sources));
+        botDiv.appendChild(renderSources(data.sources, data.answered));
       }
     } else {
       addMsg(data.detail || 'Something went wrong.', 'error');
