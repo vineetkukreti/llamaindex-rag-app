@@ -1,10 +1,18 @@
 """Idempotent ingestion: sync logic on a fake index, then real LlamaIndex."""
 
+import hashlib
 from types import SimpleNamespace
 
 import pytest
 
-from app.ingest import DataDirEmptyError, list_source_files, remove_key, remove_missing, sync_file
+from app.ingest import (
+    DataDirEmptyError,
+    display_name,
+    list_source_files,
+    remove_key,
+    remove_missing,
+    sync_file,
+)
 
 
 class FakeIndex:
@@ -470,3 +478,120 @@ def test_real_delete_cannot_leave_data_dir(rag):
     for name in ("../outside.txt", str(outside), "", ".", "./a.txt"):
         assert rag.delete_document(name) is False
     assert outside.exists() and (rag.DATA_DIR / "a.txt").exists()
+
+
+# --- Server paths stay on the server ---
+
+
+@pytest.fixture
+def sent(rag, monkeypatch):
+    """Everything sent to the embedding model and to the LLM."""
+    from llama_index.core import MockEmbedding, Settings
+    from llama_index.core.llms import MockLLM
+
+    sent = SimpleNamespace(embedded=[], prompts=[])
+    embed, complete = MockEmbedding._get_text_embeddings, MockLLM.complete
+
+    def record_embed(self, texts):
+        sent.embedded.extend(texts)
+        return embed(self, texts)
+
+    def record_complete(self, prompt, *args, **kwargs):
+        sent.prompts.append(prompt)
+        return complete(self, prompt, *args, **kwargs)
+
+    monkeypatch.setattr(MockEmbedding, "_get_text_embeddings", record_embed)
+    monkeypatch.setattr(MockLLM, "complete", record_complete)
+    monkeypatch.setattr(Settings, "_llm", MockLLM(max_tokens=5))
+    return sent
+
+
+def save_as_format_1(rag, *paths):
+    """Save an index as older versions did: all of the reader's metadata, and
+    IDs hashed from the content alone."""
+    from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
+
+    docs = []
+    for path in paths:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        for part, doc in enumerate(SimpleDirectoryReader(input_files=[str(path)]).load_data()):
+            doc.id_ = f"{path.relative_to(rag.DATA_DIR).as_posix()}#{digest}#{part}"
+            docs.append(doc)
+    VectorStoreIndex.from_documents(docs).storage_context.persist(str(rag.STORAGE_DIR))
+    assert str(rag.DATA_DIR).encode() in saved_bytes(rag)
+
+
+def test_real_server_path_is_not_sent_stored_or_returned(rag, sent):
+    (rag.DATA_DIR / "sub").mkdir()
+    (rag.DATA_DIR / "sub" / "a.txt").write_text("alpha")
+    write_pdf(rag.DATA_DIR / "b.pdf", "beta")
+
+    result = rag.query("q", top_k=5)
+    assert {s["text"]: s["metadata"] for s in result["sources"]} == {
+        "alpha": {"file_name": "sub/a.txt"},
+        "beta": {"file_name": "b.pdf", "page_label": "1"},
+    }
+    assert "file_name: sub/a.txt\n\nalpha" in sent.embedded
+    [prompt] = sent.prompts
+    assert "file_name: sub/a.txt\n\nalpha" in prompt and "page_label: 1" in prompt
+    for text in (str(sent), str(result), saved_bytes(rag).decode()):
+        assert str(rag.DATA_DIR.parent) not in text
+
+
+def test_display_name_never_shows_a_path_outside_the_data_dir(tmp_path):
+    root = tmp_path / "data"
+    assert display_name(root / "sub" / "a.txt", root) == "sub/a.txt"
+    assert display_name(tmp_path / "other" / "a.txt", root) == "a.txt"
+
+
+def test_real_older_index_is_rebuilt_once_without_paths(rag, sent):
+    a, b = rag.DATA_DIR / "a.txt", rag.DATA_DIR / "b.txt"
+    a.write_text("alpha")
+    b.write_text("beta")
+    save_as_format_1(rag, a, b)
+
+    sent.embedded.clear()
+    assert stored(rag) == (["alpha", "beta"], 2)
+    assert sent.embedded == ["file_name: a.txt\n\nalpha", "file_name: b.txt\n\nbeta"]
+    assert str(rag.DATA_DIR).encode() not in saved_bytes(rag)
+
+    rag._index = None
+    assert stored(rag) == (["alpha", "beta"], 2)
+    assert len(sent.embedded) == 2
+
+
+def test_real_interrupted_rebuild_keeps_the_finished_files(rag, sent, monkeypatch):
+    from llama_index.core import MockEmbedding
+
+    a, b = rag.DATA_DIR / "a.txt", rag.DATA_DIR / "b.txt"
+    a.write_text("alpha")
+    b.write_text("beta")
+    save_as_format_1(rag, a, b)
+    embed = MockEmbedding._get_text_embeddings
+
+    def fail_on_beta(self, texts):
+        if any("beta" in t for t in texts):
+            raise RuntimeError("embedding API down")
+        return embed(self, texts)
+
+    with monkeypatch.context() as m:
+        m.setattr(MockEmbedding, "_get_text_embeddings", fail_on_beta)
+        with pytest.raises(RuntimeError, match="embedding API down"):
+            rag.get_index()
+    sent.embedded.clear()
+    assert stored(rag) == (["alpha", "beta"], 2)
+    assert sent.embedded == ["file_name: b.txt\n\nbeta"]
+
+
+def test_real_old_entry_of_an_unreadable_file_is_used_without_its_path(rag, sent):
+    f = rag.DATA_DIR / "doc.pdf"
+    write_pdf(f, "good page")
+    save_as_format_1(rag, f)
+    f.write_bytes(b"corrupt")
+
+    result = rag.query("q")
+    assert [(s["text"], s["metadata"]) for s in result["sources"]] == [
+        ("good page", {"file_name": "doc.pdf", "page_label": "1"})
+    ]
+    [prompt] = sent.prompts
+    assert "good page" in prompt and str(rag.DATA_DIR) not in prompt + str(result)

@@ -15,7 +15,7 @@ from llama_index.core import (
 )
 from llama_index.core.indices.utils import embed_nodes
 from llama_index.core.ingestion import run_transformations
-from llama_index.core.schema import BaseNode
+from llama_index.core.schema import BaseNode, NodeWithScore
 from llama_index.embeddings.openai import OpenAIEmbedding
 from llama_index.llms.openai import OpenAI
 
@@ -23,9 +23,11 @@ from app.config import DATA_DIR, OPENAI_API_KEY, STORAGE_DIR
 from app.decode import UnreadableFileError, decode_text
 from app.ingest import (
     assign_ids,
+    display_name,
     file_key,
     ids_by_key,
     list_source_files,
+    public_metadata,
     remove_key,
     remove_missing,
     replace_documents,
@@ -64,14 +66,19 @@ def _read_file(path: Path) -> LoadedFile:
             text, reason = decode_text(content)
         except UnreadableFileError as exc:
             return LoadedFile([], content, str(exc))
-        # Identify text files by their text. For plain UTF-8 that is the same
-        # hash as before, so nothing is embedded again. For other encodings it
-        # differs, which replaces the garbled text older versions indexed.
+        # Identify text files by their text, so that a change in how they are
+        # decoded replaces what was indexed before.
         content = text.encode()
 
     documents = SimpleDirectoryReader(input_files=[str(path)]).load_data()
     if text is not None:
         documents[0].set_content(text)  # the reader's own decoding is lossy
+    for doc in documents:
+        # The reader adds the full server path, which LlamaIndex would put in
+        # front of every chunk it embeds or sends to the LLM.
+        doc.metadata = public_metadata({**doc.metadata, "file_name": display_name(path, DATA_DIR)})
+        doc.excluded_embed_metadata_keys = []
+        doc.excluded_llm_metadata_keys = []
 
     blank = sum(not doc.text.strip() for doc in documents)
     if not documents:
@@ -158,10 +165,15 @@ def _reconcile(index: VectorStoreIndex, skip: Iterable[Path]) -> None:
     if remove_missing(index, list_source_files(DATA_DIR, SOURCE_EXTS), DATA_DIR):
         _persist(index)
 
-    paths = list_source_files(DATA_DIR, SOURCE_EXTS, skip)
-    results = {_sync(index, path)[0] for path in paths}
-    if results - {"unchanged"}:
-        _persist(index)
+    changed = False
+    try:
+        for path in list_source_files(DATA_DIR, SOURCE_EXTS, skip):
+            changed |= _sync(index, path)[0] != "unchanged"
+    finally:
+        # Also after an error: a retry should not pay again for the files that
+        # were embedded, which is all of them after a change of INDEX_FORMAT.
+        if changed:
+            _persist(index)
 
 
 def get_index(skip: Iterable[Path] = ()) -> VectorStoreIndex:
@@ -280,6 +292,16 @@ def delete_document(name: str) -> bool:
     return path is not None or removed
 
 
+def _without_private_metadata(found: NodeWithScore) -> NodeWithScore:
+    """A copy that is safe to send to the LLM and to clients.
+
+    New entries have only public metadata. An entry from an older version still
+    has the server path if its file can no longer be read, and so was kept.
+    """
+    node = found.node.model_copy(update={"metadata": public_metadata(found.node.metadata)})
+    return NodeWithScore(node=node, score=found.score)
+
+
 def query(question: str, top_k: int = 3) -> dict:
     """Query the index and return the response with source nodes.
 
@@ -297,7 +319,7 @@ def query(question: str, top_k: int = 3) -> dict:
             text_qa_template=QA_TEMPLATE,
             refine_template=REFINE_TEMPLATE,
         )
-        nodes = query_engine.retrieve(bundle)
+        nodes = [_without_private_metadata(n) for n in query_engine.retrieve(bundle)]
     response = query_engine.synthesize(bundle, nodes)
 
     sources = []

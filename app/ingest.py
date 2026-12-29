@@ -1,7 +1,7 @@
 """Idempotent file ingestion: content-addressed document IDs plus a set diff.
 
-Each document gets the ID ``<file key>#<sha256 of the content>#<part>``, so
-"is this exact file already indexed?" is an ID lookup. LlamaIndex's own
+Each document gets the ID ``<file key>#<sha256 of format and content>#<part>``,
+so "is this exact file already indexed?" is an ID lookup. LlamaIndex's own
 ``refresh_ref_docs`` is not enough here: its hash covers metadata such as the
 last-modified date (so an unchanged file is re-embedded on another day), and it
 never removes trailing parts when, say, a PDF loses pages.
@@ -13,6 +13,16 @@ import hashlib
 import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
+
+# Bump when the text prepared for the embedding model or the LLM changes. It is
+# part of every ID, so entries in an older format no longer match and each file
+# is embedded again, new version first, the next time the index is loaded.
+# 2: chunks carry the file's name, no longer its full path on the server.
+INDEX_FORMAT = 2
+
+# What is known about a chunk besides its text. Everything here is stored, sent
+# to OpenAI with the chunk, and returned to clients by /query.
+PUBLIC_METADATA = ("file_name", "page_label")
 
 _CONTENT_ID = re.compile(r"(.+)#[0-9a-f]{64}#\d+", re.DOTALL)
 
@@ -27,6 +37,16 @@ def file_key(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
 
 
+def public_metadata(metadata: dict) -> dict:
+    """Only the allowed fields, so a new reader field cannot leak by default."""
+    return {key: metadata[key] for key in PUBLIC_METADATA if key in metadata}
+
+
+def display_name(path: Path, root: Path) -> str:
+    """Name of a file for clients and models: never a path outside ``root``."""
+    return path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+
+
 def assign_ids(documents: list, path: Path, root: Path, content: bytes | None = None) -> list:
     """Set content-addressed IDs and return the documents that have any text.
 
@@ -34,7 +54,8 @@ def assign_ids(documents: list, path: Path, root: Path, content: bytes | None = 
     Parts are numbered before blank ones (e.g. scanned PDF pages) are dropped,
     so the ID of a page does not depend on which other pages have text.
     """
-    digest = hashlib.sha256(path.read_bytes() if content is None else content).hexdigest()
+    content = path.read_bytes() if content is None else content
+    digest = hashlib.sha256(b"format %d\n" % INDEX_FORMAT + content).hexdigest()
     for part, doc in enumerate(documents):
         doc.id_ = f"{file_key(path, root)}#{digest}#{part}"
     return [doc for doc in documents if doc.text.strip()]

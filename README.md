@@ -12,6 +12,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
 - `GET /health` health check
 - Slow requests do not hold up others: questions can be asked while files are being indexed (see [Concurrency](#concurrency))
+- The server's folder paths are not sent to OpenAI or returned to callers, only file names (see [What leaves the server](#what-leaves-the-server))
 - Simple HTML UI served at `/`. Text from uploaded documents is shown as text, never as HTML
 
 ## Tech stack
@@ -59,13 +60,13 @@ flowchart LR
 
 ### Idempotent ingestion
 
-Exact duplicates in the index take up top-k slots, and a stale copy of an edited file can still be retrieved and cited. `app/ingest.py` prevents both by giving each document the ID `<file>#<sha256 of content>#<part>` (the content is the file's bytes for a PDF and the decoded text for `.txt` and `.md`) and applying the difference between the IDs already indexed for that file and the IDs it should have:
+Exact duplicates in the index take up top-k slots, and a stale copy of an edited file can still be retrieved and cited. `app/ingest.py` prevents both by giving each document the ID `<file>#<sha256 of index format and content>#<part>` (the content is the file's bytes for a PDF and the decoded text for `.txt` and `.md`) and applying the difference between the IDs already indexed for that file and the IDs it should have:
 
 - **Unchanged file:** nothing to do, and no embedding calls.
 - **Edited file:** the new version is inserted, then the old one is deleted. If embedding fails, the old version stays searchable and a retry finishes the job.
 - **Unreadable file** (e.g. a corrupt PDF): reported as `failed`, and any version already indexed is kept.
 - **File with no text** (blank, or a scanned PDF): reported as `failed`, and any version already indexed is removed, because its text is no longer in the file.
-- **Older indexes:** entries created before this scheme have random IDs. They are matched by file path and replaced the next time the index is loaded.
+- **Older indexes:** each file is embedded again, once, the next time the index is loaded. This happens whenever `INDEX_FORMAT` in `app/ingest.py` is raised, which must be done when the text prepared for the models changes. It costs one embedding pass over `data/`. If it is interrupted by an error, the files already done are saved and not embedded again.
 
 `POST /upload` returns the counts and an entry for each file:
 
@@ -95,7 +96,7 @@ LlamaIndex decodes `.txt` and `.md` files as UTF-8 and silently drops bytes that
 | Binary data, or an unrecognised encoding | `added`, as garbage | `failed`, asks for UTF-8 |
 | PDF with some pages that have no text | `added`, with empty chunks | `added`, with a count of the pages skipped |
 
-Existing indexes are repaired the next time they are loaded: garbled files are embedded again and empty chunks are removed. Plain UTF-8 files and PDFs are not embedded again.
+Existing indexes are repaired the next time they are loaded: garbled files are embedded again and empty chunks are removed.
 
 Limits: Windows-1252 is a guess, so text in another Western encoding can come out with a few wrong characters. Very short non-UTF-8 files with many accents are refused. Text extracted from PDFs is checked only for being blank, not for being garbled. A binary file that an older version indexed is now reported as `failed`, but its old entry stays until you `DELETE` it.
 
@@ -110,6 +111,32 @@ Once `storage/` existed, the app never looked at `data/` again, so a file delete
 `DELETE /documents/{name}` does the same for one file straight away, without embedding calls. `GET /documents` shows for each name whether it is `on_disk` and `indexed`.
 
 Limits: a file removed by hand while the app is running stays searchable until a restart or a `DELETE`. Each server process holds its own copy of the index, so run a single worker (as `run.sh` does); otherwise the others keep the deleted text. Backups, copies under another name, and text already sent to OpenAI are not affected, and nothing is securely erased from the disk.
+
+### What leaves the server
+
+LlamaIndex's file reader records each file's full path and puts it in front of every chunk. So OpenAI received, for both embeddings and answers, text such as `file_path: /home/alice/projects/rag/data/notes.txt`, and `/query` returned the path to the caller. That reveals the server's folders and often a user name.
+
+Now only the fields in `PUBLIC_METADATA` (`app/ingest.py`) are kept, and any other field is dropped by default:
+
+| Field | Example | Sent to OpenAI | Returned by `/query` |
+|---|---|---|---|
+| `file_name`, relative to `data/` | `reports/notes.txt` | yes | yes |
+| `page_label` (PDF only) | `3` | yes | yes |
+| Full path, size, type, dates | | no | no |
+
+`/query` no longer returns `file_path`, `file_type`, `file_size`, `creation_date` or `last_modified_date`, so clients that read them must change. Existing indexes are rebuilt on their next load (see "Older indexes" above).
+
+**Effect on retrieval:** none that this small eval can show. Results on the golden set with a free local embedding model (`BAAI/bge-small-en-v1.5`, one run, not part of `make bench`), with each text placed in front of every chunk:
+
+| chunk/overlap (chars) | full path: recall@3 / MRR@10 | file name (now): recall@3 / MRR@10 | nothing: recall@3 / MRR@10 |
+|---|---|---|---|
+| 200/0 | 0.867 / 0.800 | 0.867 / 0.800 | 0.800 / 0.750 |
+| 400/60 | 1.000 / 0.956 | 1.000 / 0.967 | 1.000 / 0.967 |
+| 800/120 | 1.000 / 0.900 | 1.000 / 0.889 | 1.000 / 0.889 |
+
+One question is worth 0.067 recall, so these differences mean little. The app's own model, `text-embedding-3-small`, was not measured because that needs paid calls.
+
+Limits: file names and document text are still sent to OpenAI, so do not put private details in file names. Paths already sent cannot be recalled. If a file indexed by an older version can no longer be read, its old entry is kept: the path is removed before the entry reaches the LLM or a caller, but it stays in `storage/`, and the entry's embedding was made with it.
 
 ### Untrusted document text in the UI
 
@@ -321,7 +348,7 @@ make test      # python -m pytest -q -x
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
-- `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
+- `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, that text garbled by older versions is repaired, and that server paths are never sent to a model, stored or returned, including after loading an older index. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
 - `tests/test_concurrency.py`: `/health` answers while each slow route is held open, queries use the old version of a file until the new one is embedded, simultaneous first queries build the index once, and searches running during updates never see half of a change. Threads are held with events, not sleeps. Skipped if `fastapi` or `llama-index` is not installed.
 - `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, upload problems are shown per file, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
