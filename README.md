@@ -33,7 +33,7 @@ app/
   static/      # index.html and app.js UI
 data/          # Source documents (sample.txt included)
 storage/       # Persisted index (generated, git-ignored)
-evals/         # Offline retrieval and judge evals + golden set
+evals/         # Offline retrieval and judge evals, opt-in LLM evals, golden set
 tests/         # pytest suite
 run.sh         # Creates venv, installs deps, starts server
 ```
@@ -126,7 +126,7 @@ This covers scripts in the browser only. A document can still contain instructio
 
 `evals/` is a self-contained retrieval eval (standard library only, no API key, deterministic):
 
-- `golden.jsonl`: 15 answerable questions, each labelled with verbatim **evidence spans** (so labels do not depend on chunking), including a **table slice** (answers live only in a markdown table) and 5 **unanswerable** questions for abstention.
+- `golden.jsonl`: 15 answerable questions, each labelled with verbatim **evidence spans** (so labels do not depend on chunking) and the terms a correct answer must contain, including a **table slice** (answers live only in a markdown table) and 5 **unanswerable** questions for abstention.
 - `metrics.py`: recall@k (fraction of evidence spans in the top k), MRR, nearest-rank p50/p95, and correct/false abstention rates.
 - `retriever.py`: an offline chunker plus a BM25 baseline, and a `LlamaIndexRetriever` adapter so the same harness can score the real vector index.
 - `run_bench.py`: compares chunking configs. Run it with `make bench`.
@@ -287,6 +287,33 @@ python -m evals.grounding --openai gpt-4o-mini --out answers.jsonl  # paid, need
 
 Caveats: refusals are detected by a phrase heuristic on the first sentence, so read `answers.jsonl` before trusting a small difference. Answers are not scored for correctness. Local results vary slightly between runs even at temperature 0: across four runs, with differing token limits and concurrency, the grounded prompt refused 4–5 withheld and 6–8 answerable questions.
 
+### Does more context fix answers or break them?
+
+`/query` sends 3 chunks by default and allows 20. Recall can only rise with more chunks, so it cannot say whether the extra text also distracts the model. `evals/context_size.py` scores the answers instead. It asks the 15 answerable golden questions with the app's prompt, and counts how many answers each condition **fixed** and **broke** compared with the default:
+
+- **`k=1`, `k=5`, `k=8`:** more or fewer chunks from the corpus, which has only 8 (BM25, chunks 400/60).
+- **`k=3` + filler to ~1,000, ~5,000 and ~20,000 tokens:** the same 3 chunks, followed by invented passages on unrelated topics. The evidence is always present, so only the length can matter. These sizes are about what the app sends for `top_k` 1, 5 and 20 with LlamaIndex's default 1024-token chunks.
+- **`k=3` again:** a control. Any change here is noise.
+
+An answer is correct if it contains the reference terms in `golden.jsonl` and is not a refusal. The p-value is an exact McNemar test on the answers that changed.
+
+<!-- context-results -->
+No complete run is reported yet, for `gpt-4o-mini` or any other model.
+<!-- /context-results -->
+
+```bash
+python -m evals.context_size                                     # shows the plan (120 calls), sends nothing
+python -m evals.context_size --ollama MODEL --out answers.jsonl  # free, local
+python -m evals.context_size --openai gpt-4o-mini --out answers.jsonl  # paid, needs OPENAI_API_KEY
+python -m evals.context_size --rescore answers.jsonl             # score saved answers again, no calls
+```
+
+Answers are saved as they arrive. Repeating the command asks only what is missing, so a stopped run is not paid for twice.
+
+Caveats: with 15 questions, at least 6 answers must change, all in the same direction, to reach p < 0.05, so only a large effect can show. Term matching misses a wrong claim made next to the right one, and accepts an answer that merely copies out the passages (`gemma3:270m` does this), so read the saved answers. Filler on unrelated topics is easier to ignore than passages that nearly answer the question, and it always comes after the evidence. Token counts are estimated as characters / 4.
+
+One trap for local models: Ollama silently cuts the start off a prompt that exceeds its context window (4,096 tokens by default here), which drops the rules or the evidence and looks like a model failure. The harness sets the window (`--num-ctx`) and makes Ollama return an error instead.
+
 ## Concurrency
 
 Answering a question or embedding a file means waiting for OpenAI. The routes that do this run in worker threads, and `app/locks.py` defines what may overlap:
@@ -320,6 +347,7 @@ make test      # python -m pytest -q -x
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, the frozen lexical-judge baseline, per-kind counts, and a guard that AI-drafted labels cannot enter kappa or the calibration.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
+- `tests/test_context_size.py`: answer scoring, that filler changes only the length and never holds an answer, fixed and broken counts, and that a stopped run resumes without repeating calls.
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
 - `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
