@@ -67,6 +67,13 @@ def test_label_set_shape():
     assert all(i["answer"] and i["context"] and i["note"] for i in LABELS)
 
 
+def test_table_answers_can_be_checked_against_their_passage():
+    """Without the headings, nothing says what the numbers in a row mean."""
+    table = [i for i in LABELS if "|" in i["context"]]
+    assert [i["id"] for i in table] == ["j28", "j29", "j30"]
+    assert all("Dimensions" in i["context"] and "Price per 1M tokens" in i["context"] for i in table)
+
+
 def test_perfect_judge_scores_kappa_one():
     class Oracle:
         def __init__(self):
@@ -82,8 +89,8 @@ def test_perfect_judge_scores_kappa_one():
 def test_lexical_baseline_regression_floor():
     """Frozen numbers reported in the README; change both together."""
     r = agreement_report(LABELS, LexicalJudge(0.8))
-    assert r["kappa"] == pytest.approx(0.342, abs=1e-3)
-    assert r["tp"] == 9 and r["fn"] == 3
+    assert r["kappa"] == pytest.approx(0.384, abs=1e-3)
+    assert r["tp"] == 8 and r["fn"] == 4
 
 
 def test_run_judge_offline_table(capsys):
