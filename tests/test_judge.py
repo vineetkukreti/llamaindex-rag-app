@@ -89,3 +89,34 @@ def test_lexical_baseline_regression_floor():
 def test_run_judge_offline_table(capsys):
     out = main([])
     assert "lexical@0.8" in out and "llm" not in out
+
+
+def test_bootstrap_ci_brackets_point_estimate_and_is_seeded():
+    from evals.judge import bootstrap_kappa_ci
+
+    a = [True] * 25 + [True] * 10 + [False] * 5 + [False] * 10
+    b = [True] * 25 + [False] * 10 + [True] * 5 + [False] * 10
+    k = cohen_kappa(a, b)
+    lo, hi = bootstrap_kappa_ci(a, b, n_boot=500, seed=1)
+    assert -1.0 <= lo <= k <= hi <= 1.0
+    assert hi - lo > 0.1  # n=50 cannot pin kappa down tightly
+    assert bootstrap_kappa_ci(a, b, n_boot=500, seed=1) == (lo, hi)
+    # perfect agreement on every resample -> degenerate interval at 1.0
+    assert bootstrap_kappa_ci([True, False] * 10, [True, False] * 10, n_boot=200) == (1.0, 1.0)
+
+
+def test_bootstrap_ci_invalid_inputs():
+    from evals.judge import bootstrap_kappa_ci
+
+    with pytest.raises(ValueError):
+        bootstrap_kappa_ci([True], [True, False])
+    with pytest.raises(ValueError):
+        bootstrap_kappa_ci([True], [True], n_boot=0)
+    with pytest.raises(ValueError):
+        bootstrap_kappa_ci([True], [True], alpha=1.5)
+
+
+def test_report_includes_kappa_ci():
+    r = agreement_report(LABELS, LexicalJudge(0.8), n_boot=300)
+    lo, hi = r["kappa_ci"]
+    assert lo <= r["kappa"] <= hi

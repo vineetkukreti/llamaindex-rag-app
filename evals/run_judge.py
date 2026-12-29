@@ -20,7 +20,7 @@ THRESHOLDS = [0.6, 0.8, 1.0]
 
 
 def _row(name: str, r: dict) -> str:
-    return f"| {name} | {r['n']} | {r['accuracy']:.3f} | {r['kappa']:.3f} | {r['tp']} | {r['fn']} | {r['fp']} |"
+    return f"| {name} | {r['n']} | {r['accuracy']:.3f} | {r['kappa']:.3f} | [{r['kappa_ci'][0]:.2f}, {r['kappa_ci'][1]:.2f}] | {r['tp']} | {r['fn']} | {r['fp']} |"
 
 
 def main(argv: list[str] | None = None) -> str:
@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> str:
     ap.add_argument("--llm", action="store_true", help="also score the OpenAI LLM judge (paid)")
     args = ap.parse_args(argv)
     items = load_golden(args.labels)
-    lines = ["| judge | n | accuracy | kappa | caught | missed | false flag |", "|---|---|---|---|---|---|---|"]
+    lines = ["| judge | n | accuracy | kappa | kappa 95% CI | caught | missed | false flag |", "|---|---|---|---|---|---|---|---|"]
     for t in THRESHOLDS:
         lines.append(_row(f"lexical@{t}", agreement_report(items, LexicalJudge(t))))
     if args.llm:  # pragma: no cover - network
