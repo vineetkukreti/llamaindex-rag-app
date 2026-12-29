@@ -60,6 +60,13 @@ picked.items.add(new File(['x'], 'x.txt'));
 document.getElementById('fileInput').files = picked.files;
 document.getElementById('fileInput').dispatchEvent(new Event('change'));
 """
+FAIL = REPORT + """
+new MutationObserver((_, seen) => {
+  if (document.querySelector('.msg.error')) { seen.disconnect(); report(); }
+}).observe(document.body, { childList: true, subtree: true });
+document.getElementById('questionInput').value = 'hello';
+document.getElementById('sendBtn').click();
+"""
 UPLOADED = {
     "message": "Files: 2 added, 0 updated, 0 unchanged, 1 failed.",
     "details": [
@@ -71,8 +78,11 @@ UPLOADED = {
 INJECT = REPORT + f"document.body.insertAdjacentHTML('beforeend', {json.dumps(PAYLOAD)}); report();"
 
 
-def run_page(tmp_path, driver: str, headers: dict) -> dict:
-    """Load the chat page, run ``driver`` in it, and return its report."""
+def run_page(tmp_path, driver: str, headers: dict, failure: tuple[int, str] | None = None) -> dict:
+    """Load the chat page, run ``driver`` in it, and return its report.
+
+    ``failure`` is a status and body to answer ``/query`` and ``/upload`` with.
+    """
     requests: list[str] = []
     result: dict = {}
     done = threading.Event()
@@ -106,6 +116,8 @@ def run_page(tmp_path, driver: str, headers: dict) -> dict:
                 result.update(json.loads(body))
                 self.reply(b"{}", "application/json")
                 done.set()
+            elif failure:
+                self.reply(failure[1].encode(), "text/plain", status=failure[0])
             elif self.path == "/upload":
                 self.reply(json.dumps(UPLOADED).encode(), "application/json")
             else:
@@ -162,6 +174,24 @@ def test_upload_shows_a_reason_per_problem_file_as_text(tmp_path):
         ["msg system", "odd.txt: check accents"],
         ["msg error", f"{PAYLOAD}.txt: no text"],
     ]
+    assert not page["pwned"] and page["images"] == 0
+
+
+@needs_chrome
+@pytest.mark.parametrize("driver", [FAIL, UPLOAD], ids=["query", "upload"])
+@pytest.mark.parametrize(
+    "status, body, shown",
+    [
+        (503, json.dumps({"detail": f"down {PAYLOAD}"}), f"down {PAYLOAD}"),
+        (422, json.dumps({"detail": [{"msg": "Too long."}]}), "Too long."),
+        (500, "Internal Server Error", "The server reported an error (500)."),
+    ],
+    ids=["explained", "rejected-input", "crash"],
+)
+def test_failed_request_shows_the_servers_reason(tmp_path, driver, status, body, shown):
+    """Not "Is the server running?": it is, and it said what went wrong."""
+    page = run_page(tmp_path, driver, {}, failure=(status, body))
+    assert page["messages"][-1] == ["msg error", shown]
     assert not page["pwned"] and page["images"] == 0
 
 

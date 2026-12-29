@@ -13,6 +13,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 pytest.importorskip("multipart")
 pytest.importorskip("dotenv")
+pytest.importorskip("openai")
 
 from fastapi.testclient import TestClient  # noqa: E402
 

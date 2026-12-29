@@ -10,6 +10,7 @@ A minimal retrieval-augmented generation (RAG) API built with LlamaIndex and Fas
 - Files deleted, added or edited while the app was down are picked up the next time the index is loaded
 - `POST /query` to ask a question (configurable `top_k`) and get an answer with sources
 - Answers are restricted to the retrieved excerpts, with a fixed "I don't know" reply when they lack the answer (`app/prompts.py`)
+- If OpenAI fails, a question gets a clear reason within seconds, not a long wait and a bare 500 (see [When OpenAI fails](#when-openai-fails))
 - `GET /health` health check
 - Slow requests do not hold up others: questions can be asked while files are being indexed (see [Concurrency](#concurrency))
 - Simple HTML UI served at `/`. Text from uploaded documents is shown as text, never as HTML
@@ -28,6 +29,7 @@ app/
   decode.py    # Text file decoding: UTF-8/16/32, Windows-1252, or a reason
   ingest.py    # Content-addressed IDs, idempotent file sync, removal
   locks.py     # Which steps may overlap when requests share the index
+  upstream.py  # Safe client messages for OpenAI failures
   config.py    # Env loading and paths
   security.py  # Content Security Policy for the UI
   static/      # index.html and app.js UI
@@ -308,6 +310,26 @@ Measured on one laptop with a real server, mock embeddings and a fake model that
 
 Limits: the locks cover one process, so run a single server worker per `storage/` directory. Requests share FastAPI's pool of worker threads (40 by default). When all are busy, further requests wait, except `/health`.
 
+## When OpenAI fails
+
+LlamaIndex retries calls through an OpenAI client that itself retries, so one question could send 12 requests for its answer, or wait more than 50 seconds for its embedding. It then ended in a bare 500, which the UI reported as "Is the server running?". Now each call made for a question is tried at most twice, with a time limit per try (10 s for the embedding, 30 s for the answer), and `app/upstream.py` turns the failure into a status and a reason.
+
+Measured with the real app and a fake OpenAI server on the same machine (one run each, stopped after 50 s):
+
+| Failure | Before | After |
+|---|---|---|
+| API key rejected | bare 500 in 0.1 s | 503 in 0.1 s, names `OPENAI_API_KEY` |
+| No quota left | still waiting at 50 s | 503 in 0.5 s, says to check billing |
+| Rate limit | still waiting at 50 s | 503 in 0.6 s |
+| OpenAI error, embedding the question | still waiting at 50 s | 503 in 0.5 s |
+| OpenAI error, writing the answer | bare 500 in 12.3 s | 503 in 0.6 s |
+| Connection refused | still waiting at 50 s | 503 in 0.6 s |
+| No reply at all | not measured | 504 in 20.6 s |
+
+Other refusals, such as a request that is too long, return 502. OpenAI's own message goes to the server log only, because it can contain part of the key or the organisation ID.
+
+Limits: fewer retries mean that a short outage now fails a question that might have succeeded after a wait. If OpenAI asks for a delay before the retry, the client waits that long (up to two minutes in the version tested). Indexing files keeps LlamaIndex's patient retries, because a large file can hit the rate limit for a while. So an upload, or the first question if it has to index files, can still take minutes to fail.
+
 ## Tests
 
 ```bash
@@ -322,6 +344,7 @@ make test      # python -m pytest -q -x
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
 - `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
+- `tests/test_upstream.py`: the real routes, LlamaIndex and OpenAI client against a fake OpenAI server on this machine. Each kind of failure gives the right status and reason after at most two attempts, never repeats OpenAI's message, and the next question works once OpenAI is back. Skipped if `fastapi` or `llama-index` is not installed. That the UI shows the reason is tested in `tests/test_ui_xss.py`.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.
 - `tests/test_concurrency.py`: `/health` answers while each slow route is held open, queries use the old version of a file until the new one is embedded, simultaneous first queries build the index once, and searches running during updates never see half of a change. Threads are held with events, not sleeps. Skipped if `fastapi` or `llama-index` is not installed.
 - `tests/test_ui_xss.py`: a hostile file name and passage are shown as text in headless Chrome, upload problems are shown per file, and the Content Security Policy blocks injected markup. The browser tests are skipped if Chrome/Chromium is not installed; set `CHROME_BIN` to choose a binary.
