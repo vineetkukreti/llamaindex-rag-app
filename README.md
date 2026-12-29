@@ -183,25 +183,54 @@ Results from `make judge` ("caught"/"missed" are counts of the 12 unfaithful ans
 
 | judge | n | accuracy | kappa | caught | missed | false flag |
 |---|---|---|---|---|---|---|
-| lexical@0.6 | 30 | 0.567 | 0.030 | 3 | 9 | 4 |
-| lexical@0.8 | 30 | 0.667 | 0.342 | 9 | 3 | 7 |
+| lexical@0.6 | 30 | 0.600 | 0.062 | 2 | 10 | 2 |
+| lexical@0.8 | 30 | 0.700 | 0.384 | 8 | 4 | 5 |
 | lexical@1.0 | 30 | 0.633 | 0.321 | 11 | 1 | 10 |
 
-The token-overlap judge reaches only fair agreement (κ≈0.34). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. To score the gpt-4o-mini judge on the same labels, run `python -m evals.run_judge --llm`; this is paid and needs `OPENAI_API_KEY`, and its numbers are not reported here yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
+The token-overlap judge reaches only fair agreement (κ≈0.38). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. The gpt-4o-mini judge has not been measured yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
+
+Three answers about a table (j28–j30) used to be paired with rows that had no headings, so nothing in the passage supported "per 1M tokens". The headings are now included. For lexical@0.8 this clears two false flags but also hides a wrong price, moving kappa from 0.342 to 0.384.
+
+#### A high kappa can hide a blind spot
+
+Most of the faithful answers above copy their passage, so they are easy. `make judge` therefore also counts correct verdicts by kind of answer, and adds a second set, `evals/judge_hard.jsonl`. It takes ten corpus passages and gives each one a **reworded** answer that it supports and a **half-supported** answer, which adds one claim the passage does not make. Two local models were run as judges alongside the word-overlap one:
+
+| labels | the answer is | kind | lexical@0.8 | gemma3:270m | translategemma:4b |
+|---|---|---|---|---|---|
+| main | faithful | copied | 11/14 | 14/14 | 14/14 |
+| main | faithful | reworded | 0/2 | 2/2 | 2/2 |
+| main | faithful | table lookup | 2/2 | 2/2 | 2/2 |
+| main | unfaithful | contradiction | 3/5 | 0/5 | 4/5 |
+| main | unfaithful | wrong detail | 4/6 | 0/6 | 6/6 |
+| main | unfaithful | half-supported | 1/1 | 0/1 | 1/1 |
+| hard | faithful | reworded | 0/10 | 10/10 | 9/10 |
+| hard | unfaithful | half-supported | 9/10 | 0/10 | 3/10 |
+| **main set, all kinds** | | **accuracy / kappa** | 0.700 / 0.384 | 0.600 / 0.000 | 0.967 / 0.930 |
+
+- **translategemma:4b looks nearly perfect on the main set (κ = 0.93), yet it passes 7 of the 10 half-supported answers.** The main set has only one answer of that kind, so its kappa could not show this.
+- **The word-overlap judge rewards copying.** It rejects all 12 reworded answers. Its 9/10 on half-supported answers comes from the same habit, since the added claim uses new words.
+- **gemma3:270m passes every answer.** Read the faithful and unfaithful rows together: a judge that always says yes gets every faithful row right.
+
+```bash
+python -m evals.run_judge --ollama MODEL   # free, local
+python -m evals.run_judge --llm            # gpt-4o-mini: 50 paid calls, needs OPENAI_API_KEY
+```
+
+Caveats: **the hard labels were drafted by an AI and no person has reviewed them.** They were committed before any judge scored the answers, are reported only as counts, and are kept out of kappa and the calibration below. The groups are tiny. translategemma is a translation model, used because it was already installed, and a second run gave the same number of errors on each set. The table says nothing about `gpt-4o-mini`, which has not been measured. A third local model, qwen3-vl:2b, returned an empty reply instead of a verdict, so it has no result.
 
 ### Correcting a pass rate for the judge's mistakes
 
-"The judge passed 54% of answers" does not mean 54% are faithful. `evals/calibrate.py` uses the hand labels to measure how often a judge passes faithful answers (TPR) and unfaithful ones (FPR), then corrects the raw rate: p = (raw − FPR) / (TPR − FPR) (Rogan & Gladen, 1978; applied to LLM judges by Rizzuto et al., https://arxiv.org/abs/2612.25066). The interval includes the uncertainty in TPR and FPR as well as the sampling noise.
+"The judge passed 65% of answers" does not mean 65% are faithful. `evals/calibrate.py` uses the hand labels to measure how often a judge passes faithful answers (TPR) and unfaithful ones (FPR), then corrects the raw rate: p = (raw − FPR) / (TPR − FPR) (Rogan & Gladen, 1978; applied to LLM judges by Rizzuto et al., https://arxiv.org/abs/2612.25066). The interval includes the uncertainty in TPR and FPR as well as the sampling noise.
 
 Results from `make calibrate` for a **hypothetical** run: 200 answers, 80% truly faithful, with each judge erring exactly as it does on the labels. The corrected value is therefore close to 0.80 by construction; the raw rate and the interval are the results.
 
 | judge | TPR | FPR | raw pass rate | corrected | 95% interval | labels for ±0.10 (faithful / unfaithful) |
 |---|---|---|---|---|---|---|
-| lexical@0.6 | 14/18 | 9/12 | 0.770 | 0.720 | [0.000, 1.000] | judge > 53338 answers first |
-| lexical@0.8 | 11/18 | 3/12 | 0.540 | 0.803 | [0.249, 1.000] | judge > 967 answers first |
+| lexical@0.6 | 16/18 | 10/12 | 0.880 | 0.840 | [0.000, 1.000] | judge > 9816 answers first |
+| lexical@0.8 | 13/18 | 4/12 | 0.645 | 0.801 | [0.340, 1.000] | judge > 749 answers first |
 | lexical@1.0 | 8/18 | 1/12 | 0.370 | 0.794 | [0.209, 1.000] | judge > 950 answers first |
 
-- **The raw rate misleads.** lexical@0.6 looks closest to the truth (0.770), yet it passes faithful and unfaithful answers almost equally often, so its interval is [0, 1].
+- **The raw rate misleads.** lexical@0.6 looks closest to the truth (0.880), yet it passes faithful and unfaithful answers almost equally often, so its interval is [0, 1].
 - **These judges cannot support a ±0.10 claim.** With 200 answers judged, sampling noise alone is too large, however many labels are added.
 
 The last column comes from a planner that finds the fewest extra labels for a target width. It is our own derivation from the interval's variance, not a published rule, and it assumes TPR and FPR stay near their current values.
@@ -288,7 +317,7 @@ make test      # python -m pytest -q -x
 - `tests/test_evals.py`: regression floor for the retrieval eval harness.
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
-- `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, and the frozen lexical-judge baseline.
+- `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, the frozen lexical-judge baseline, per-kind counts, and a guard that AI-drafted labels cannot enter kappa or the calibration.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
