@@ -31,3 +31,6 @@ storage/
 # Personal documents (PII)
 data/*.pdf
 CLAUDE.md
+
+# Downloaded benchmark data and cached embeddings
+evals/.cache/
