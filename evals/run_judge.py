@@ -26,6 +26,7 @@ from pathlib import Path
 
 from evals.grounding import ollama_complete
 from evals.judge import LexicalJudge, LLMJudge, agreement_report
+from evals.number_check import NumberJudge, check_numbers
 from evals.run_bench import load_golden
 
 HERE = Path(__file__).parent
@@ -74,6 +75,17 @@ def _kind_table(label_sets: dict[str, list[dict]], judges: dict) -> list[str]:
     return lines
 
 
+def _number_lines(items: list[dict]) -> list[str]:
+    """The numbers behind each ``numbers only`` verdict, so a person can check them."""
+    lines = []
+    for i in items:
+        found = check_numbers(i["answer"], i["context"])
+        for what, numbers in (("not in the passage", found.missing), ("can't check", found.unchecked)):
+            if numbers:
+                lines.append(f"- {i['id']} ({'faithful' if _label(i) else 'unfaithful'}): {what}: {', '.join(numbers)}")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> str:
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", type=Path, default=HERE / "judge_labels.jsonl")
@@ -83,6 +95,7 @@ def main(argv: list[str] | None = None) -> str:
     args = ap.parse_args(argv)
     items = load_golden(args.labels)
     judges = {f"lexical@{t}": LexicalJudge(t) for t in THRESHOLDS}
+    judges["numbers only"] = NumberJudge()
     if args.ollama:
         chat = ollama_complete(args.ollama)
         judges[args.ollama] = CachedJudge(LLMJudge(lambda p: chat([("user", p)])))
@@ -94,7 +107,9 @@ def main(argv: list[str] | None = None) -> str:
     lines = ["| judge | n | accuracy | kappa | caught | missed | false flag |", "|---|---|---|---|---|---|---|"]
     lines += [_row(name, agreement_report(items, j)) for name, j in judges.items()]
     lines += ["", "Judged correctly, by kind of answer:", ""]
-    lines += _kind_table({"main": items, "hard": load_golden(args.hard)}, judges)
+    hard = load_golden(args.hard)
+    lines += _kind_table({"main": items, "hard": hard}, judges)
+    lines += ["", "Numbers in the answers that the passage does not contain:", "", *_number_lines(items + hard)]
     out = "\n".join(lines)
     print(out)
     return out

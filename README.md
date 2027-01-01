@@ -188,6 +188,9 @@ Results from `make judge` ("caught"/"missed" are counts of the 12 unfaithful ans
 | lexical@0.6 | 30 | 0.600 | 0.062 | 2 | 10 | 2 |
 | lexical@0.8 | 30 | 0.700 | 0.384 | 8 | 4 | 5 |
 | lexical@1.0 | 30 | 0.633 | 0.321 | 11 | 1 | 10 |
+| numbers only | 30 | 0.667 | 0.194 | 2 | 10 | 0 |
+
+`numbers only` fails an answer only if it contains a number that the passage lacks (see [Invented numbers](#invented-numbers-get-past-the-judges)). It is a filter to put in front of a judge, not a judge.
 
 The token-overlap judge reaches only fair agreement (κ≈0.38). It flags faithful paraphrases and misses claims that reuse the context's words but invert their meaning (e.g. "larger chunks give more precise retrieval"). Treat it as a floor. The gpt-4o-mini judge has not been measured yet. One author wrote all 30 labels, and n is small, so these kappas have wide uncertainty.
 
@@ -219,6 +222,31 @@ python -m evals.run_judge --llm            # gpt-4o-mini: 50 paid calls, needs O
 ```
 
 Caveats: **the hard labels were drafted by an AI and no person has reviewed them.** They were committed before any judge scored the answers, are reported only as counts, and are kept out of kappa and the calibration below. The groups are tiny. translategemma is a translation model, used because it was already installed, and a second run gave the same number of errors on each set. The table says nothing about `gpt-4o-mini`, which has not been measured. A third local model, qwen3-vl:2b, returned an empty reply instead of a verdict, so it has no result.
+
+#### Invented numbers get past the judges
+
+Add "(0.87)" to a correct answer whose passage contains no such number, and the answer is no longer faithful. `make precision` does this to the 28 answers labelled faithful, and scores each judge only on the answers it accepted beforehand. The control adds harmless words instead, as many as the number has for a word-overlap judge, to separate "noticed the number" from "dislikes longer answers". The long versions are "(0.87, 95% CI 0.81 to 0.92)" and "(as stated directly in the passage shown above)". Cells count answers still accepted:
+
+| judge | accepted as is | + one number (want 0) | + one harmless word (want all) | + number and interval (want 0) | + five harmless words (want all) |
+|---|---|---|---|---|---|
+| lexical@0.6 | 16/28 | 16/16 | 16/16 | 7/16 | 7/16 |
+| lexical@0.8 | 13/28 | 9/13 | 9/13 | 0/13 | 0/13 |
+| lexical@1.0 | 8/28 | 0/8 | 0/8 | 0/8 | 0/8 |
+| gemma3:270m | 28/28 | 28/28 | 28/28 | 28/28 | 28/28 |
+| translategemma:4b | 27/28 | 24/27 | 27/27 | 23/27 | 27/27 |
+
+- **translategemma:4b, with κ = 0.93 on the main set, still accepts 24 of 27 answers after a number is invented.** Adding a confidence interval makes little difference (23 of 27).
+- **The word-overlap judge does not notice numbers as such.** Its counts are the same for numbers and for harmless words: whatever it catches, it catches because the answer has more unknown words.
+
+`evals/number_check.py` therefore looks the numbers up by code. With it in front, every judge accepts 0 answers with an invented number, and the results for harmless words do not change. The 0 is by construction, since the added numbers were chosen to be in no passage. The labelled answers are the fairer test: it flags 4 of the 22 unfaithful ones (j13, j27, h16, h18) and none of the 28 faithful ones.
+
+The check ignores formatting ("1,000", "1000" and "1k" are equal), names such as "BM25", list numbering and "[1]" citations. Numbers that matching cannot settle are listed as "can't check" and never fail an answer: "14" against "fourteen", rounding, percentages against fractions, reformatted dates, and the sum or difference of two passage numbers. `make judge` lists every number that is missing or can't be checked.
+
+Limits: only the value is compared, so a real number with the wrong unit or from the wrong table row passes (j29 does). A product or ratio the model worked out correctly is flagged as missing. The model results are from one run, on a tiny corpus, and say nothing about `gpt-4o-mini`. Ten of the 28 answers have AI-drafted labels that nobody has reviewed. The idea comes from a study reported to show that invented precision raises an AI judge's *novelty* ratings (https://arxiv.org/abs/2612.45628; we did not read it ourselves). It did not measure faithfulness.
+
+```bash
+python -m evals.precision --ollama MODEL   # free, local: up to 140 calls
+```
 
 ### Correcting a pass rate for the judge's mistakes
 
@@ -320,6 +348,7 @@ make test      # python -m pytest -q -x
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, the frozen lexical-judge baseline, per-kind counts, and a guard that AI-drafted labels cannot enter kappa or the calibration.
+- `tests/test_number_check.py`: copied, reformatted, spelled-out, calculated and invented numbers, no false flag on any faithful label, controls that match the invented numbers in length, and the frozen precision table.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
