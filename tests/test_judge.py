@@ -166,4 +166,4 @@ def test_ollama_judge_is_called_once_per_answer(monkeypatch):
     out = main(["--ollama", "tiny"])
     assert len(prompts) == 50  # the main set appears in two tables but is judged once
     assert "| tiny | 30 | 0.600 | 0.000 | 0 | 12 | 0 |" in out
-    assert "| hard | unfaithful | half-supported | 4/10 | 9/10 | 10/10 | 0/10 |" in out
+    assert "| hard | unfaithful | half-supported | 4/10 | 9/10 | 10/10 | 2/10 | 0/10 |" in out
