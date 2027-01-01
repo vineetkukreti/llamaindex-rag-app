@@ -79,7 +79,41 @@ def test_golden_regression_floor():
     assert s["correct_abstention"] >= 0.8
 
 
+def test_evaluate_counts_first_evidence_hit_once_per_answerable_question():
+    class StubRetriever:
+        def retrieve(self, question, k):
+            hits = {
+                "first": [("alpha", 5.0), ("beta", 4.0)],
+                "deeper": [("irrelevant", 5.0), ("alpha", 4.0), ("beta", 3.0)],
+                "miss": [],
+                "unanswerable": [("alpha", 5.0)],
+            }
+            return hits[question][:k]
+
+    golden = [
+        {"id": question, "question": question, "slice": "test", "evidence": evidence}
+        for question, evidence in [
+            ("first", ["alpha", "beta"]),
+            ("deeper", ["alpha", "beta"]),
+            ("miss", ["alpha"]),
+            ("unanswerable", []),
+        ]
+    ]
+
+    result = evaluate(StubRetriever(), golden, k=3, threshold=3.0)
+    assert result["summary"]["first"] == 1
+    assert result["summary"]["answerable"] == 3
+    assert [row["first_rank"] for row in result["rows"][:3]] == [1, 2, None]
+    assert "first_rank" not in result["rows"][3]
+    assert result["summary"]["recall@3"] == pytest.approx(2 / 3)
+    assert result["summary"]["mrr"] == 0.5
+
+
 def test_bench_cli_prints_table(capsys):
     report = main([])
     assert report.count("\n") == 4 and "recall@3" in report
-    assert "200/0" in capsys.readouterr().out
+    assert "| first |" in report
+    row = next(line for line in report.splitlines() if line.startswith("| 400/60 |"))
+    assert "| 1.000 | 13/15 |" in row
+    assert row.endswith("| q02 (#2), q04 (#2) |")
+    assert capsys.readouterr().out == report + "\n"

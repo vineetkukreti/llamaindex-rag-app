@@ -31,11 +31,17 @@ def recall_at_k(chunks: list[str], evidence: list[str], k: int) -> float:
     return sum(any(normalize(e) in c for c in top) for e in evidence) / len(evidence)
 
 
-def reciprocal_rank(flags: list[bool]) -> float:
+def first_relevant_rank(flags: list[bool]) -> int | None:
+    """Return the one-based rank of the first evidence hit, if any."""
     for i, rel in enumerate(flags, start=1):
         if rel:
-            return 1.0 / i
-    return 0.0
+            return i
+    return None
+
+
+def reciprocal_rank(flags: list[bool]) -> float:
+    rank = first_relevant_rank(flags)
+    return 1.0 / rank if rank is not None else 0.0
 
 
 def percentile(values: list[float], p: float) -> float:
