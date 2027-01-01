@@ -133,11 +133,13 @@ This covers scripts in the browser only. A document can still contain instructio
 
 Baseline results (BM25, k=3, abstain if top-1 BM25 score < 3.0), from `make bench`:
 
-| chunk/overlap (chars) | chunks | recall@3 | MRR | table recall | correct abstain | false abstain | p50 ms | p95 ms |
-|---|---|---|---|---|---|---|---|---|
-| 200/0 | 15 | 0.867 | 0.767 | 1.000 | 0.80 | 0.07 | 0.009 | 0.012 |
-| 400/60 | 8 | 1.000 | 0.933 | 1.000 | 1.00 | 0.13 | 0.006 | 0.009 |
-| 800/120 | 5 | 1.000 | 1.000 | 1.000 | 1.00 | 0.13 | 0.005 | 0.007 |
+| chunk/overlap (chars) | chunks | recall@3 | first | MRR | table recall | correct abstain | false abstain | p50 ms | p95 ms | deeper hits |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 200/0 | 15 | 0.867 | 10/15 | 0.767 | 1.000 | 0.80 | 0.07 | 0.100 | 0.136 | q02 (#2), q04 (#2), q12 (#2) |
+| 400/60 | 8 | 1.000 | 13/15 | 0.933 | 1.000 | 1.00 | 0.13 | 0.071 | 0.136 | q02 (#2), q04 (#2) |
+| 800/120 | 5 | 1.000 | 15/15 | 1.000 | 1.000 | 1.00 | 0.13 | 0.060 | 0.125 | — |
+
+The **first** column counts answerable questions with at least one gold evidence span in the top-ranked chunk, even when the question requires several spans. **Deeper hits** lists questions whose earliest evidence appeared at ranks 2 through k. Both columns use the raw ranking before the abstention threshold. The 400- and 800-character chunks both reach full recall@3, with a two-question gap at rank 1 on this 15-question set.
 
 Caveats: the corpus is tiny (3 docs), so larger chunks saturate recall. Here, recall measures whether the evidence was retrieved, not answer quality. Abstention is a retriever-score proxy, not an LLM-level refusal. Latency varies by machine. Faithfulness, $/query and LLM-judge agreement need the OpenAI-backed pipeline and are not reported yet. `tests/test_evals.py` freezes a regression floor on the golden set.
 
