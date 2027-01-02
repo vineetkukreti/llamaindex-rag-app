@@ -1,6 +1,10 @@
+import time
+
 import pytest
 
+from evals import number_bench
 from evals.judge import LexicalJudge
+from evals.number_bench import changed_answers
 from evals.number_check import NumberCheck, NumberJudge, _spelled, check_numbers
 from evals.precision import ADDITIONS, add, load_faithful, main, precision_report
 from evals.run_bench import load_golden
@@ -22,6 +26,15 @@ OK = NumberCheck()
     ("An overlap of 10% to 20% is common.", "An overlap of 10 to 20 percent is common."),
     ("An overlap of 10-20 is common.", "An overlap of 10 to 20 is common."),
     ("It takes 14days.", "It takes 14 days."),
+    ("It is 1e-5.", "It is 0.00001."),
+    ("It is 2.5 x 10^6.", "It is 2,500,000."),
+    ("It has 10,00,000 rows.", "It has 1,000,000 rows, or 10 lakh."),
+    ("It has 1\u202f000 rows.", "It has 1,000 rows."),
+    ("It has 1 000 rows.", "It has 1,000 rows."),
+    ("It costs 5bn.", "It costs 5 billion."),
+    ("It came out on December 28th, 2026.", "It came out on 2026-12-28."),
+    ("It came out on 28 Dec 2026.", "It came out on 2026-12-28."),
+    ("It came out in 2026.", "It came out on 2026-12-28."),
     ("It needs version 3.10.2 from 2026-12-28.", "Since 2026-12-28 version 3.10.2 is needed."),
 ])
 def test_same_number_in_another_format_is_found(answer, context):
@@ -32,6 +45,11 @@ def test_same_number_in_another_format_is_found(answer, context):
     "Use BM25 with text-embedding-3-small, gpt-4o or v1.2.",
     "1. Chunk the text.\n2. Embed it.\n3) Store it.",
     "Chunk the text [1] and embed it [12].",
+    "Chunk the text [1, 2] and embed it [3-5].",
+    "**1.** Chunk the text.\n**2.** Embed it.",
+    "## 1. Chunk the text\n## 2. Embed it",
+    "Step 1: Chunk the text.\nStep 2: Embed it.",
+    "First (1) chunk the text, then (2) embed it.",
     "This one works.",
 ])
 def test_names_list_numbering_and_citations_are_not_claims(answer):
@@ -53,10 +71,62 @@ def test_only_numbering_that_counts_up_is_ignored():
     ("It scores about 0.9.", "It scores 0.87.", "0.9"),
     ("It scores 87%.", "It scores 0.87.", "87%"),
     ("It scores 0.87.", "It scores 87%.", "0.87"),
-    ("It came out on 2026-12-28.", "It came out on 28 December 2026.", "2026-12-28"),
+    ("It costs 110 dollars.", "It costs a hundred and ten dollars.", "110"),
+    ("It is the 21st.", "It is the twenty-first.", "21"),
+    ("It takes 2.5 hours.", "It takes two and a half hours.", "2.5"),
+    ("It has 5m users.", "It has 5M users.", "5m"),
+    ("It has 5M users.", "It has 5m users.", "5M"),
+    ("It scores 88%.", "It scores 0.876.", "88%"),
+    ("It scores 0.88.", "It scores 87.6%.", "0.88"),
+    ("It covers 50%.", "It covers half of them.", "50%"),
+    ("It covers 25%.", "It covers 1 in 4.", "25%"),
+    ("20% failed.", "80% passed.", "20%"),
+    ("It has about 1,200 rows.", "It has 1,234 rows.", "1,200"),
+    ("There are 3 steps.", "Load, index and query.", "3"),
+    ("There are 3 steps.", "Load, index, and query.", "3"),
+    ("There are 3 steps.", "- Load\n- Index\n- Query", "3"),
+    ("It came out on 03/04/2026.", "It came out on 3 April 2026.", "03/04/2026"),
+    ("It came out on 2026-12-28.", "It is 2026. It came out on 28 December.", "2026-12-28"),
 ])
 def test_possible_support_is_reported_as_unchecked_not_wrong(answer, context, unchecked):
     assert check_numbers(answer, context) == NumberCheck(unchecked=(unchecked,))
+
+
+@pytest.mark.parametrize("answer, context, missing", [
+    ("It came out on 2026-12-28.", "It came out on 3 May 2024.", "2026-12-28"),
+    ("It came out on 3 May 2025.", "It came out on 2024-05-03.", "3 May 2025"),
+    ("It came out on 28 December 2026.", "It came out in December 2026.", "28 December 2026"),
+    ("It came out on 03/04/2026.", "It came out on 5 April 2026.", "03/04/2026"),
+    ("It uses 2e-5.", "It uses 3e-5.", "2e-5"),
+    ("It has 1,200 rows.", "It has 1,234 rows.", "1,200"),  # not said to be rounded
+    ("It has about 1,200 rows.", "It has 1,536 rows.", "1,200"),
+    ("It covers 50%.", "It cuts an answer in half.", "50%"),
+    ("It grew 3%.", "Load, index and query.", "3%"),
+    ("Only (1) of them and (3) others.", "Some of them.", "1"),
+    ("It costs $10.", "It costs $5.", "10"),  # 5 + 5 needs the passage to say 5 twice
+])
+def test_looser_matching_does_not_excuse_other_numbers(answer, context, missing):
+    assert check_numbers(answer, context).missing[0] == missing
+
+
+@pytest.mark.parametrize("text", ["a" * 20000, "a, " * 6000, "1 000 " * 3000, "1,000," * 3000, "1" * 20000])
+def test_long_texts_are_checked_quickly(text):
+    start = time.perf_counter()
+    check_numbers("It takes 7 days.", text)
+    check_numbers(text, "It takes 7 days.")
+    assert time.perf_counter() - start < 3  # takes about 0.3 s; was 25 s with pairwise sums
+
+
+def test_answers_written_by_a_model():
+    """Frozen numbers reported in the README; change both together."""
+    out = number_bench.main()
+    assert "| reworded | 0/12 | 41/44 |" in out
+    assert "| numbered list | 0/12 | 39/42 |" in out
+
+
+def test_changed_answers_differ_in_one_number_and_keep_the_list_numbering():
+    assert changed_answers("1. It takes 14 days.\n2. It costs $9.50.") == [
+        "1. It takes 24 days.\n2. It costs $9.50.", "1. It takes 14 days.\n2. It costs $1.50."]
 
 
 def test_invented_numbers_are_listed_once_in_order():

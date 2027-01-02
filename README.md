@@ -240,9 +240,20 @@ Add "(0.87)" to a correct answer whose passage contains no such number, and the 
 
 `evals/number_check.py` therefore looks the numbers up by code. With it in front, every judge accepts 0 answers with an invented number, and the results for harmless words do not change. The 0 is by construction, since the added numbers were chosen to be in no passage. The labelled answers are the fairer test: it flags 4 of the 22 unfaithful ones (j13, j27, h16, h18) and none of the 28 faithful ones.
 
-The check ignores formatting ("1,000", "1000" and "1k" are equal), names such as "BM25", list numbering and "[1]" citations. Numbers that matching cannot settle are listed as "can't check" and never fail an answer: "14" against "fourteen", rounding, percentages against fractions, reformatted dates, and the sum or difference of two passage numbers. `make judge` lists every number that is missing or can't be checked.
+The check ignores formatting ("1,000", "1000", "1k" and "1e3" are equal, as are "2026-12-28" and "28 December 2026"), names such as "BM25", list numbering and "[1]" citations. Numbers that matching cannot settle are listed as "can't check" and never fail an answer: "14" against "fourteen", rounding, percentages against fractions, unclear notation ("5m", "03/04/2026"), the length of a list in the passage, and the sum or difference of two passage numbers. `make judge` lists every number that is missing or can't be checked.
 
-Limits: only the value is compared, so a real number with the wrong unit or from the wrong table row passes (j29 does). A product or ratio the model worked out correctly is flagged as missing. The model results are from one run, on a tiny corpus, and say nothing about `gpt-4o-mini`. Ten of the 28 answers have AI-drafted labels that nobody has reviewed. The idea comes from a study reported to show that invented precision raises an AI judge's *novelty* ratings (https://arxiv.org/abs/2612.45628; we did not read it ourselves). It did not measure faithfulness.
+**Does it fail good answers?** The labelled answers hold few numbers, so they hardly test this. `make numbers` uses 24 answers that translategemma:4b wrote about 12 invented passages full of numbers, dates and percentages. Every number in them is supported. It then changes one number at a time to see whether the check notices:
+
+| answers | false alarms, first version | false alarms, now (want 0) | changed numbers caught, first version | changed numbers caught, now |
+|---|---|---|---|---|
+| reworded | 5/12 | 0/12 | 41/44 | 41/44 |
+| numbered list | 1/12 | 0/12 | 35/42 | 39/42 |
+
+- **The first version failed 6 of 24 good answers**, mostly for writing "March 14, 2019" where the passage has "2019-03-14". It also never failed an invented date in the 2026-12-28 format. Dates are now read as dates.
+- **The 0 is not an independent result.** These answers revealed one of the bugs ("110" for "a hundred and ten"), which was then fixed. Before that fix the count was 2/24.
+- The 6 changed numbers it does not catch could be a sum, difference or percentage of passage numbers, so they are not failed.
+
+Limits: only the value is compared, so a real number with the wrong unit or from the wrong table row passes (j29 does). A product, ratio or unit conversion the model worked out correctly ("24 hours" for "one day") is flagged as missing. That the numbers in the 24 answers are supported was judged by an AI, not by a person. The judge results are from one run, on a tiny corpus, and say nothing about `gpt-4o-mini`. Ten of the 28 answers have AI-drafted labels that nobody has reviewed. The idea comes from a study reported to show that invented precision raises an AI judge's *novelty* ratings (https://arxiv.org/abs/2612.45628; we did not read it ourselves). It did not measure faithfulness.
 
 ```bash
 python -m evals.precision --ollama MODEL   # free, local: up to 140 calls
@@ -348,7 +359,7 @@ make test      # python -m pytest -q -x
 - `tests/test_near_dup.py`: distractors contain no gold evidence, construction is deterministic, and recall must drop monotonically as copies are added (frozen floor/ceiling).
 - `tests/test_mitigations.py`: filter and MMR behaviour on fixed rankings, no recall cost on the clean corpus, and a guard on the finding that filtering helps harmless copies and hurts corrupted ones.
 - `tests/test_judge.py`: kappa against known values, stubbed LLM-judge parsing, the frozen lexical-judge baseline, per-kind counts, and a guard that AI-drafted labels cannot enter kappa or the calibration.
-- `tests/test_number_check.py`: copied, reformatted, spelled-out, calculated and invented numbers, no false flag on any faithful label, controls that match the invented numbers in length, and the frozen precision table.
+- `tests/test_number_check.py`: copied, reformatted, spelled-out, calculated and invented numbers and dates, the frozen results on model-written answers, no false flag on any faithful label, controls that match the invented numbers in length, and the frozen precision table.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
