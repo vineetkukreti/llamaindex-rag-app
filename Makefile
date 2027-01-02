@@ -1,4 +1,4 @@
-.PHONY: test bench judge calibrate neardup mitigations grounding precision
+.PHONY: test bench judge calibrate neardup mitigations grounding precision numbers
 test:
 	python -m pytest -q -x
 bench:
@@ -15,3 +15,5 @@ grounding:
 	python -m evals.grounding
 precision:
 	python -m evals.precision
+numbers:
+	python -m evals.number_bench
