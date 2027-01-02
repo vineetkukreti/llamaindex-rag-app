@@ -328,6 +328,29 @@ python -m evals.grounding --openai gpt-4o-mini --out answers.jsonl  # paid, need
 
 Caveats: refusals are detected by a phrase heuristic on the first sentence, so read `answers.jsonl` before trusting a small difference. Answers are not scored for correctness. Local results vary slightly between runs even at temperature 0: across four runs, with differing token limits and concurrency, the grounded prompt refused 4–5 withheld and 6–8 answerable questions.
 
+### Does deciding first stop unsupported answers?
+
+**Hardly, with the one model measured, so the app still uses a single call.** The app's prompt decides whether the passages hold the answer and writes the answer in one go. In a study on Turkish tax rulings, committing to that decision first cut invented answers from 72% to 37% with a 9B model, and raised needless refusals from 3–4% to 13% (https://arxiv.org/abs/2612.42876; figures taken from a summary, we did not check the paper).
+
+`evals/decide_first.py` tries this here: a separate call says yes or no and copies the sentence that holds the answer. A stricter rule also refuses if that sentence is not in the passages. All rules share one answer per question, so the rows differ only by the decision. To have more than the 20 golden questions, 15 more were added (`evals/answerable_extra.jsonl`), which gives 30 answerable, 30 withheld and 5 off-topic cases.
+
+| model | rule | answered: withheld (want 0 of 30) | answered: off-topic (want 0 of 5) | refused: answerable (want 0 of 30) |
+|---|---|---|---|---|
+| translategemma:4b | one step (the app's prompt) | 8 | 0 | 1 |
+| translategemma:4b | decide first | 7 | 0 | 2 |
+| translategemma:4b | decide first + quote | 6 | 0 | 7 |
+
+- **The same model makes the same mistake twice.** For 7 of the 8 unsupported answers it also said that the passages hold the answer, and for 6 of those it copied real but insufficient text as proof.
+- **The quote rule costs more than it saves.** It stops one more unsupported answer and refuses 5 more answerable questions. In those 5 the model found the right place but reworded the sentence, or copied only table cells such as "3072".
+- **It is slower.** The median time per question rose from 2.0 to 3.9 s on a busy laptop, and from 1.3 to 1.9 s in a partial run of 38 questions with less load.
+
+```bash
+make decide                                                       # shows the plan (130 calls), sends nothing
+python -m evals.decide_first --ollama MODEL --out replies.jsonl   # free, local
+```
+
+Caveats: this is one small model made for translation, and `gpt-4o-mini` has not been measured. Differences of one or two questions are too small to rank the rules. The extra questions were drafted by an AI and no person has reviewed them. The single refusal in the first row is a scoring error: the correct answer to x06 quotes the corpus ("does not contain the answer"), which the phrase heuristic takes for a refusal. It counts in all three rows. Because the answer is shared, deciding first can only add refusals here; an answer prompt written for the second step could behave differently. The table is one full run. The 38 questions of the partial run gave word-for-word the same replies.
+
 ## Concurrency
 
 Answering a question or embedding a file means waiting for OpenAI. The routes that do this run in worker threads, and `app/locks.py` defines what may overlap:
@@ -362,6 +385,7 @@ make test      # python -m pytest -q -x
 - `tests/test_number_check.py`: copied, reformatted, spelled-out, calculated and invented numbers and dates, the frozen results on model-written answers, no false flag on any faithful label, controls that match the invented numbers in length, and the frozen precision table.
 - `tests/test_calibrate.py`: the published worked example, exact interval coverage, the label planner against brute force, and CLI argument checks.
 - `tests/test_grounding.py`: refusal detection, ablation slices and scoring with stub LLMs, plus checks against real LlamaIndex that the grounding rules reach both the first and the refine LLM calls (skipped if `llama-index` is not installed).
+- `tests/test_decide_first.py`: unclear or contradictory decisions never count as a yes, invented quotes are caught, all rules share the app's own prompt and answer, and evidence is present only in the answerable cases.
 - `tests/test_decode.py`: the same sentence in several encodings gives the same text, valid UTF-8 is never changed, and binary data or unknown encodings are refused.
 - `tests/test_ingest.py`: idempotent sync and removal logic against an in-memory fake index, plus integration tests against real LlamaIndex with a mock embedding model (no API calls). They check that a deleted file's text is gone from the saved files, including when embedding fails, that an empty `data/` never wipes the index, that files without usable text are reported and not indexed, and that text garbled by older versions is repaired. The integration tests are skipped if `llama-index` is not installed.
 - `tests/test_api.py`: FastAPI endpoint tests with `app.rag` stubbed (no OpenAI calls). They cover request validation (`question` must be 1–2000 chars, `top_k` must be 1–20), upload path-traversal hardening (client filenames are reduced to a bare basename, and dotfiles are rejected), all-or-nothing batch validation (one bad file means nothing is written), the document list and delete routes, and the 503 when `data/` is unexpectedly empty. If `fastapi`/`httpx` are missing, these tests are skipped.

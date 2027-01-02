@@ -1,0 +1,15 @@
+{"id": "x01", "question": "What does mean reciprocal rank reward?", "evidence": ["rewards placing the first relevant result near the top"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x02", "question": "What does a faithfulness check verify?", "evidence": ["every claim in the answer is supported by the retrieved context"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x03", "question": "What does recall at k measure?", "evidence": ["appears anywhere in the top k results"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x04", "question": "How many dimensions does text-embedding-3-small have?", "evidence": ["| text-embedding-3-small | 1536 |"], "slice": "table", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x05", "question": "What is the price per 1M tokens for text-embedding-3-large?", "evidence": ["| text-embedding-3-large | 3072 | $0.13 |"], "slice": "table", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x06", "question": "What should a good system do when the corpus does not contain the answer?", "evidence": ["should abstain when the corpus does not contain the answer"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x07", "question": "What are query engines for?", "evidence": ["Interface for asking natural language questions"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x08", "question": "Which LLM providers does LlamaIndex support?", "evidence": ["OpenAI, Anthropic, Cohere"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x09", "question": "What is the downside of larger chunks?", "evidence": ["dilute the embedding"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x10", "question": "Which similarity measure is used to return the top-k nodes?", "evidence": ["by cosine similarity"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x11", "question": "Does reranking happen before or after synthesis?", "evidence": ["with a cross-encoder before synthesis"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x12", "question": "Which JSON file does the default in-memory store write?", "evidence": ["docstore.json"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x13", "question": "What does packing many chunks into each prompt reduce?", "evidence": ["reduce the number of LLM calls"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x14", "question": "What kind of data does LlamaIndex give tools to ingest and access?", "evidence": ["private or domain-specific data"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}
+{"id": "x15", "question": "What happens to raw files during ingestion?", "evidence": ["loads raw files and splits them into nodes"], "slice": "text", "written_by": "AI draft, not reviewed by a person"}

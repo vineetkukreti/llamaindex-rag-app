@@ -73,8 +73,9 @@ PROMPTS = {
 }
 
 
-def build_cases(size: int = 400, overlap: int = 60, k: int = 3) -> list[dict]:
+def build_cases(size: int = 400, overlap: int = 60, k: int = 3, golden: list[dict] | None = None) -> list[dict]:
     """One case per question and slice, with its retrieved context."""
+    golden = load_golden(HERE / "golden.jsonl") if golden is None else golden
     chunks = [c for _, text in load_corpus(HERE / "corpus") for c in chunk_text(text, size, overlap)]
 
     def case(item: dict, slice_: str, pool: list[str]) -> dict:
@@ -83,7 +84,7 @@ def build_cases(size: int = 400, overlap: int = 60, k: int = 3) -> list[dict]:
                 "context": "\n\n".join(c for c, _ in hits)}
 
     cases = []
-    for item in load_golden(HERE / "golden.jsonl"):
+    for item in golden:
         if not item["evidence"]:
             cases.append(case(item, "off-topic", chunks))
             continue
