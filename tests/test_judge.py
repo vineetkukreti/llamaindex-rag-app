@@ -1,3 +1,5 @@
+from collections import Counter
+
 import pytest
 
 from evals import run_judge
@@ -167,3 +169,38 @@ def test_ollama_judge_is_called_once_per_answer(monkeypatch):
     assert len(prompts) == 50  # the main set appears in two tables but is judged once
     assert "| tiny | 30 | 0.600 | 0.000 | 0 | 12 | 0 |" in out
     assert "| hard | unfaithful | half-supported | 4/10 | 9/10 | 10/10 | 2/10 | 0/10 |" in out
+
+
+def test_swap_pairs_preserve_words_and_include_equivalent_reorderings():
+    items = load_golden(HERE / "judge_swapped.jsonl")
+    assert len({item["id"] for item in items}) == len(items) == 56
+    for original, swapped in zip(items[::2], items[1::2]):
+        assert original["id"].removesuffix("-original") == swapped["id"].removesuffix("-swapped")
+        assert original["context"] == swapped["context"]
+        assert original["kind"] == swapped["kind"]
+        assert original["answer"] != swapped["answer"]
+        original_words, swapped_words = (
+            Counter(item["answer"].rstrip(".").lower().split()) for item in (original, swapped)
+        )
+        assert original_words == swapped_words
+        assert original["faithful"] is True
+        assert swapped["faithful"] is (swapped["kind"] == "order-independent")
+    assert all("human_faithful" not in item for item in items)
+
+
+def test_swap_challenge_is_opt_in_and_preserves_main_agreement(monkeypatch):
+    prompts = []
+
+    def fake(model):
+        return lambda messages: prompts.append(messages) or "FAITHFUL"
+
+    monkeypatch.setattr(run_judge, "ollama_complete", fake)
+    baseline = main([])
+    assert "| swapped |" not in baseline
+    out = main(["--swapped", "--ollama", "tiny"])
+    assert out.splitlines()[2:6] == baseline.splitlines()[2:6]
+    assert len(prompts) == 106
+    for kind in ("assigned value", "direction", "comparison", "sequence"):
+        assert f"| swapped | faithful | {kind} | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |" in out
+        assert f"| swapped | unfaithful | {kind} | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 |" in out
+    assert "| swapped | faithful | order-independent | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |" in out
