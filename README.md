@@ -223,6 +223,20 @@ python -m evals.run_judge --llm            # gpt-4o-mini: 50 paid calls, needs O
 
 Caveats: **the hard labels were drafted by an AI and no person has reviewed them.** They were committed before any judge scored the answers, are reported only as counts, and are kept out of kappa and the calibration below. The groups are tiny. translategemma is a translation model, used because it was already installed, and a second run gave the same number of errors on each set. The table says nothing about `gpt-4o-mini`, which has not been measured. A third local model, qwen3-vl:2b, returned an empty reply instead of a verdict, so it has no result.
 
+#### Swapped facts get past word and number checks
+
+`python -m evals.run_judge --swapped` adds 56 synthetic answers. Twelve passages each have two supported phrasings, and each phrasing has a counterpart that swaps a pair of entities or values while preserving every word. Two more passages supply eight faithful controls, including four equivalent reorderings. The CLI reports these cases by kind, outside the main agreement and calibration metrics.
+
+| kind | supported answers accepted | unsupported swaps rejected |
+|---|---|---|
+| assigned value | 6/6 | 0/6 |
+| direction | 6/6 | 0/6 |
+| comparison | 6/6 | 0/6 |
+| sequence | 6/6 | 0/6 |
+| order-independent controls | 8/8 | — |
+
+All three lexical thresholds and the number-only check gave the same results. Each wrong answer has the same words as its supported counterpart, so raising the overlap threshold cannot help. The number check also misses incorrect assignments when both values occur in the passage. The two phrasings of each fact share a passage, so the 24 swaps represent 12 distinct facts. Local models can be measured with `--swapped --ollama MODEL`, which adds 56 calls to the existing run.
+
 #### Invented numbers get past the judges
 
 Add "(0.87)" to a correct answer whose passage contains no such number, and the answer is no longer faithful. `make precision` does this to the 28 answers labelled faithful, and scores each judge only on the answers it accepted beforehand. The control adds harmless words instead, as many as the number has for a word-overlap judge, to separate "noticed the number" from "dislikes longer answers". The long versions are "(0.87, 95% CI 0.81 to 0.92)" and "(as stated directly in the passage shown above)". Cells count answers still accepted:

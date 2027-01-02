@@ -3,8 +3,9 @@
     python -m evals.run_judge                 # or: make judge   (offline lexical judge)
     python -m evals.run_judge --ollama MODEL  # also a local model; free, needs Ollama running
     python -m evals.run_judge --llm           # also gpt-4o-mini; 50 paid calls, needs OPENAI_API_KEY
+    python -m evals.run_judge --swapped       # include the synthetic swap challenge
 
-Two label sets, never pooled:
+Label sets, never pooled:
 
 - ``judge_labels.jsonl``: 30 hand-labelled answers over the eval corpus, 18
   faithful / 12 unfaithful. Most of the faithful ones copy the passage. Accuracy
@@ -12,6 +13,8 @@ Two label sets, never pooled:
 - ``judge_hard.jsonl``: 20 answers, half reworded and half with one unsupported
   claim added. The labels were drafted by an AI and nobody has reviewed them, so
   only counts per kind are reported.
+- ``judge_swapped.jsonl``: optional synthetic challenge of role and value
+  swaps with equivalent reorderings as controls. Reported by kind only.
 
 Kinds describe how an answer relates to its passage, not how a judge did on it:
 faithful answers are ``copied`` (its words, possibly cut, reordered or inflected),
@@ -90,6 +93,7 @@ def main(argv: list[str] | None = None) -> str:
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", type=Path, default=HERE / "judge_labels.jsonl")
     ap.add_argument("--hard", type=Path, default=HERE / "judge_hard.jsonl", help="reported by kind only")
+    ap.add_argument("--swapped", action="store_true", help="include 56 synthetic swap cases (56 extra calls per model)")
     ap.add_argument("--ollama", metavar="MODEL", help="also score a local Ollama model (free)")
     ap.add_argument("--llm", action="store_true", help="also score the OpenAI LLM judge (paid)")
     args = ap.parse_args(argv)
@@ -108,7 +112,10 @@ def main(argv: list[str] | None = None) -> str:
     lines += [_row(name, agreement_report(items, j)) for name, j in judges.items()]
     lines += ["", "Judged correctly, by kind of answer:", ""]
     hard = load_golden(args.hard)
-    lines += _kind_table({"main": items, "hard": hard}, judges)
+    label_sets = {"main": items, "hard": hard}
+    if args.swapped:
+        label_sets["swapped"] = load_golden(HERE / "judge_swapped.jsonl")
+    lines += _kind_table(label_sets, judges)
     lines += ["", "Numbers in the answers that the passage does not contain:", "", *_number_lines(items + hard)]
     out = "\n".join(lines)
     print(out)
